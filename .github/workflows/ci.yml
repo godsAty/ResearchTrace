@@ -15,6 +15,7 @@ jobs:
     name: Python Quality Checks
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
@@ -28,7 +29,20 @@ jobs:
       - name: Compile check
         run: python -m compileall -q src tests scripts examples
       - name: Ruff format
-        run: uv run ruff format --check .
+        run: |
+          set +e
+          uv run ruff format --check --diff . > ruff-format.log 2>&1
+          status=$?
+          cat ruff-format.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### Ruff format diagnostics"
+              echo '```text'
+              sed -n '1,300p' ruff-format.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Ruff lint
         run: uv run ruff check .
       - name: Mypy
@@ -38,6 +52,7 @@ jobs:
     name: Python Tests
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
     steps:
@@ -49,7 +64,20 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
       - name: Unit tests
-        run: uv run pytest tests/unit -q --ignore=tests/unit/test_process_runner.py
+        run: |
+          set +e
+          uv run pytest tests/unit -q --tb=short --ignore=tests/unit/test_process_runner.py > unit-tests.log 2>&1
+          status=$?
+          cat unit-tests.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### Unit test diagnostics"
+              echo '```text'
+              tail -n 300 unit-tests.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Integration tests
         run: uv run pytest tests/integration -q --timeout=120
       - name: Process runner tests (non-stress)
