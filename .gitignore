@@ -1,0 +1,73 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Node
+node_modules/
+web/dist/
+web/build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# ResearchTrace runtime data
+.researchtrace/
+
+# Coverage
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+
+# Test / cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.test-cache*/
+.test-tmp*/
+.test-results/
+.tox/
+
+# Lock files (regenerated)
+# Keep uv.lock — it is committed intentionally
+
+# Environment
+.env
+.env.*
+
+# Verification outputs
+verify_results.json
+
+# User-created source archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# Internal development artifacts
+.claude/
+.codex/
+docs/internal/history/*.zip
+docs/internal/history/pre-freeze-root/

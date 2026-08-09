@@ -1,0 +1,47 @@
+name: Windows source-checkout quality
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-source-checkout:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked Python dependencies
+        run: uv sync --locked --extra dev
+      - name: Compile
+        run: uv run python -m compileall -q src tests scripts
+      - name: Import checks
+        run: uv run python scripts/check_imports.py
+      - name: Backend tests
+        run: uv run python -m pytest -q
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Frontend tests
+        working-directory: web
+        run: npm test
+      - name: Frontend typecheck
+        working-directory: web
+        run: npm run typecheck
+      - name: Frontend build
+        working-directory: web
+        run: npm run build
+      - name: Frontend lint
+        working-directory: web
+        run: npm run lint
+      - name: Static contracts
+        run: uv run python scripts/static_contract_checks.py
+      - name: Source-checkout Journey
+        run: uv run python scripts/journey_real_backend.py --group all

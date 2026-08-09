@@ -1,0 +1,252 @@
+"""Process tree, pipe, timeout, and stress regression tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psutil
+import pytest
+
+from researchtrace.capture import process_runner
+from researchtrace.capture.process_runner import run_command
+
+
+def _kill_if_alive(pid: int) -> None:
+    try:
+        process = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+    try:
+        process.kill()
+        process.wait(timeout=3)
+    except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+        pass
+
+
+def test_grandchild_inheriting_pipes_is_cleaned_without_join_delay(tmp_path: Path) -> None:
+    child_code = (
+        "import subprocess,sys;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
+        "print(p.pid,flush=True)"
+    )
+    started = time.monotonic()
+    result = run_command(
+        [sys.executable, "-c", child_code],
+        tmp_path,
+        monitor_resources=False,
+    )
+    elapsed = time.monotonic() - started
+    grandchild_pid = int(result.stdout_lines[0].strip())
+    try:
+        assert elapsed < 3
+        with pytest.raises(psutil.NoSuchProcess):
+            psutil.Process(grandchild_pid)
+    finally:
+        _kill_if_alive(grandchild_pid)
+
+
+def test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path: Path) -> None:
+    child_code = (
+        "import subprocess,sys;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
+        "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
+        "print(p.pid,flush=True)"
+    )
+    result = run_command(
+        [sys.executable, "-c", child_code],
+        tmp_path,
+        monitor_resources=False,
+    )
+    grandchild_pid = int(result.stdout_lines[0].strip())
+    try:
+        with pytest.raises(psutil.NoSuchProcess):
+            psutil.Process(grandchild_pid)
+    finally:
+        _kill_if_alive(grandchild_pid)
+
+
+def test_timeout_terminates_tree_and_preserves_output(tmp_path: Path) -> None:
+    helper_script = Path(__file__).resolve().parent.parent / "helpers" / "timeout_helper.py"
+    started = time.monotonic()
+    result = run_command(
+        [sys.executable, "-u", str(helper_script)],
+        tmp_path,
+        monitor_resources=False,
+        timeout=2.0,
+    )
+    assert time.monotonic() - started < 10
+    assert result.timed_out is True
+    assert result.exit_code == 124
+    assert "OUTPUT_BEFORE_TIMEOUT" in "".join(result.stdout_lines)
+    assert result.diagnostics["reader_threads_alive"] == []
+    assert result.diagnostics["monitor_thread_alive"] is False
+    assert result.diagnostics["stdout_pipe_closed"] is True
+    assert result.diagnostics["stderr_pipe_closed"] is True
+
+
+def test_large_stdout_and_stderr_do_not_deadlock(tmp_path: Path) -> None:
+    size = 512 * 1024
+    code = f"import os;os.write(1,b'o'*{size});os.write(2,b'e'*{size})"
+    result = run_command(
+        [sys.executable, "-c", code],
+        tmp_path,
+        monitor_resources=False,
+    )
+    assert result.exit_code == 0
+    assert len("".join(result.stdout_lines)) == size
+    assert len("".join(result.stderr_lines)) == size
+
+
+def test_non_utf8_output_is_replaced_not_crashed(tmp_path: Path) -> None:
+    result = run_command(
+        [sys.executable, "-c", "import os;os.write(1,b'\\xff\\xfe\\n')"],
+        tmp_path,
+        monitor_resources=False,
+    )
+    assert result.exit_code == 0
+    assert "\ufffd" in "".join(result.stdout_lines)
+
+
+def test_normal_exit_does_not_terminate_completed_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminate_calls = 0
+    original_terminate_tree = process_runner._terminate_tree
+
+    def record_terminate_tree(*args: object, **kwargs: object) -> None:
+        nonlocal terminate_calls
+        terminate_calls += 1
+        original_terminate_tree(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(process_runner, "_terminate_tree", record_terminate_tree)
+
+    result = run_command(
+        [sys.executable, "-c", "print('completed')"],
+        tmp_path,
+        monitor_resources=False,
+    )
+
+    assert result.exit_code == 0
+    assert terminate_calls == 0
+
+
+def test_spawn_failure_is_explicit(tmp_path: Path) -> None:
+    result = run_command(
+        ["researchtrace-command-that-does-not-exist"],
+        tmp_path,
+        monitor_resources=False,
+    )
+    assert result.exit_code == -1
+    assert any("Process execution error" in warning for warning in result.warnings)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console control event test")
+def test_windows_ctrl_break_interrupts_complete_tree(tmp_path: Path) -> None:
+    helper_code = (
+        "import json,sys;"
+        "from pathlib import Path;"
+        "from researchtrace.capture.process_runner import run_command;"
+        "r=run_command([sys.executable,'-c','import time;time.sleep(30)'],"
+        "Path.cwd(),monitor_resources=False);"
+        "print(json.dumps({'interrupted':r.interrupted,'exit_code':r.exit_code}))"
+    )
+    helper = subprocess.Popen(
+        [sys.executable, "-c", helper_code],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+    )
+    try:
+        time.sleep(1)
+        helper.send_signal(signal.CTRL_BREAK_EVENT)
+        stdout, stderr = helper.communicate(timeout=10)
+        assert helper.returncode == 0, stderr
+        evidence = json.loads(stdout.strip().splitlines()[-1])
+        assert evidence["interrupted"] is True
+    finally:
+        if helper.poll() is None:
+            helper.kill()
+            helper.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal forwarding test")
+@pytest.mark.parametrize("sent_signal", [signal.SIGINT, signal.SIGTERM])
+def test_posix_signal_interrupts_complete_group(
+    tmp_path: Path,
+    sent_signal: signal.Signals,
+) -> None:
+    helper_script = Path(__file__).resolve().parent.parent / "helpers" / "signal_helper.py"
+    ready = threading.Event()
+    result_lines: list[str] = []
+
+    def _read_stdout() -> None:
+        assert helper.stdout is not None
+        for line in helper.stdout:
+            stripped = line.rstrip("\n")
+            if "READY" in stripped:
+                ready.set()
+            else:
+                result_lines.append(stripped)
+
+    helper = subprocess.Popen(
+        [sys.executable, "-u", str(helper_script)],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    reader = threading.Thread(target=_read_stdout, daemon=True)
+    reader.start()
+    try:
+        assert ready.wait(timeout=10), "Helper did not emit READY before timeout"
+        os.killpg(os.getpgid(helper.pid), sent_signal)
+        helper.wait(timeout=10)
+        reader.join(timeout=5)
+        stderr = helper.stderr.read() if helper.stderr else ""  # type: ignore[union-attr]
+        assert helper.returncode == 0, stderr
+        evidence = json.loads(result_lines[-1])
+        assert evidence["signal"] == sent_signal
+    finally:
+        if helper.poll() is None:
+            helper.kill()
+            helper.wait(timeout=5)
+
+
+def test_one_hundred_short_commands_do_not_leak_threads_or_handles(tmp_path: Path) -> None:
+    process = psutil.Process()
+    threads_before = threading.active_count()
+    handles_before = process.num_handles() if os.name == "nt" else process.num_fds()
+    for _ in range(100):
+        result = run_command(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+            monitor_resources=False,
+        )
+        assert result.exit_code == 0
+    time.sleep(0.1)
+    handles_after = process.num_handles() if os.name == "nt" else process.num_fds()
+    assert threading.active_count() <= threads_before
+    assert handles_after <= handles_before + 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX zombie status is not exposed on Windows")
+def test_no_posix_zombies_after_short_commands(tmp_path: Path) -> None:
+    for _ in range(10):
+        assert run_command([sys.executable, "-c", "pass"], tmp_path).exit_code == 0
+    zombies = [
+        child
+        for child in psutil.Process().children(recursive=True)
+        if child.status() == psutil.STATUS_ZOMBIE
+    ]
+    assert zombies == []
