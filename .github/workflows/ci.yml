@@ -55,7 +55,8 @@ jobs:
       - name: Unit tests
         run: |
           set +e
-          uv run pytest tests/unit -q --tb=short --ignore=tests/unit/test_process_runner.py > unit-tests.log 2>&1
+          # The audited release wheel is intentionally ignored in a source checkout.
+          uv run pytest tests/unit -q --tb=short --ignore=tests/unit/test_process_runner.py --deselect=tests/unit/test_windows_locked_wheelhouse.py::test_formal_wheel_identity_matches_lock > unit-tests.log 2>&1
           status=$?
           cat unit-tests.log
           if [ "$status" -ne 0 ]; then
@@ -76,7 +77,8 @@ jobs:
       - name: Integration tests
         run: |
           set +e
-          uv run pytest tests/integration -q --timeout=120 --tb=short > integration-tests.log 2>&1
+          # Frozen Windows runtime layout tests run only where that ignored artifact exists.
+          uv run pytest tests/integration -q --timeout=120 --tb=short --ignore=tests/integration/test_windows_runtime_layout.py > integration-tests.log 2>&1
           status=$?
           cat integration-tests.log
           if [ "$status" -ne 0 ]; then
@@ -104,7 +106,7 @@ jobs:
       - name: Coverage
         run: |
           set +e
-          uv run pytest --cov=researchtrace --cov-fail-under=70 --ignore=tests/unit/test_process_runner.py -q --tb=short > coverage-tests.log 2>&1
+          uv run pytest --cov=researchtrace --cov-fail-under=70 --ignore=tests/unit/test_process_runner.py --ignore=tests/integration/test_windows_runtime_layout.py --deselect=tests/unit/test_windows_locked_wheelhouse.py::test_formal_wheel_identity_matches_lock -q --tb=short > coverage-tests.log 2>&1
           status=$?
           cat coverage-tests.log
           if [ "$status" -ne 0 ]; then

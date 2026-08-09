@@ -28,7 +28,9 @@ jobs:
         shell: bash
         run: |
           set +e
-          uv run python -m pytest -q --tb=short > backend-tests.log 2>&1
+          # dist/ is deliberately absent from a clean checkout. Product-artifact gates
+          # remain local; this workflow validates the portable source checkout itself.
+          uv run python -m pytest -q --tb=short --ignore=tests/integration/test_windows_runtime_layout.py --ignore=tests/integration/test_windows_build_portability.py --deselect=tests/unit/test_windows_locked_wheelhouse.py::test_formal_wheel_identity_matches_lock > backend-tests.log 2>&1
           status=$?
           cat backend-tests.log
           if [ "$status" -ne 0 ]; then

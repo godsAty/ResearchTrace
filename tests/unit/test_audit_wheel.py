@@ -6,15 +6,14 @@ import base64
 import getpass
 import hashlib
 import zipfile
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from scripts.audit_wheel import audit_wheel, find_local_user_path_hits
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-REAL_WHEEL = PROJECT_ROOT / "dist" / "researchtrace-0.1.0-py3-none-any.whl"
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _write_minimal_pyproject(path: Path) -> None:
@@ -42,15 +41,10 @@ def _write_auditable_wheel(path: Path, sample_text: str) -> None:
         "researchtrace/storage/migrations/__init__.py": "",
         "researchtrace/storage/migrations/versions/__init__.py": "",
         "researchtrace/storage/migrations/versions/001_initial.py": "# 001\n",
-        "researchtrace/storage/migrations/versions/002_research_constraints.py": (
-            "# 002\n"
-        ),
-        "researchtrace/storage/migrations/versions/003_failure_memory_fields.py": (
-            "# 003\n"
-        ),
+        "researchtrace/storage/migrations/versions/002_research_constraints.py": ("# 002\n"),
+        "researchtrace/storage/migrations/versions/003_failure_memory_fields.py": ("# 003\n"),
         (
-            "researchtrace/storage/migrations/versions/"
-            "004_privacy_format_and_policy_fields.py"
+            "researchtrace/storage/migrations/versions/004_privacy_format_and_policy_fields.py"
         ): "# 004\n",
         "researchtrace/storage/migrations/versions/005_run_log_table.py": "# 005\n",
     }
@@ -79,8 +73,7 @@ def _write_auditable_wheel(path: Path, sample_text: str) -> None:
             "Tag: py3-none-any\n"
         ),
         f"{distribution}/entry_points.txt": (
-            "[console_scripts]\n"
-            "rtrace = researchtrace.cli.app:app\n"
+            "[console_scripts]\nrtrace = researchtrace.cli.app:app\n"
         ),
         **migrations,
     }
@@ -177,19 +170,22 @@ def test_wheel_with_local_user_path_fails(
     result = audit_wheel(wheel, pyproject)
 
     assert result["passed"] is False
-    assert result["privacy"]["local_user_path_member_hits"] == [
-        "researchtrace/sample.txt"
-    ]
+    assert result["privacy"]["local_user_path_member_hits"] == ["researchtrace/sample.txt"]
 
 
 @pytest.mark.parametrize("username", ["root", "user", "runner", "ExampleUser", "alice"])
-def test_real_wheel_result_is_independent_of_username(
+def test_auditable_wheel_result_is_independent_of_username(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     username: str,
 ) -> None:
+    wheel = tmp_path / "researchtrace-0.1.0-py3-none-any.whl"
+    pyproject = tmp_path / "pyproject.toml"
+    _write_minimal_pyproject(pyproject)
+    _write_auditable_wheel(wheel, "root user runner current_user project_root")
     monkeypatch.setattr(getpass, "getuser", lambda: username)
 
-    result = audit_wheel(REAL_WHEEL, PROJECT_ROOT / "pyproject.toml")
+    result = audit_wheel(wheel, pyproject)
 
     assert result["passed"] is True
     assert result["privacy"]["local_user_path_member_hits"] == []
