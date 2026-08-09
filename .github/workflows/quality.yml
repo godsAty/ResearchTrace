@@ -25,7 +25,20 @@ jobs:
       - name: Import checks
         run: uv run python scripts/check_imports.py
       - name: Backend tests
-        run: uv run python -m pytest -q
+        shell: bash
+        run: |
+          set +e
+          uv run python -m pytest -q --tb=short > backend-tests.log 2>&1
+          status=$?
+          cat backend-tests.log
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(ERROR|FAILED|E +|ImportError|ModuleNotFoundError|=+ short test summary)' backend-tests.log | tail -n 40 | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              line="${line//$'\r'/'%0D'}"
+              echo "::error title=Windows backend diagnostic::$line"
+            done
+          fi
+          exit "$status"
       - name: Install frontend dependencies
         working-directory: web
         run: npm ci
