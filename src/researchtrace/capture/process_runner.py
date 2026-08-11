@@ -124,10 +124,13 @@ def _assign_windows_job(job_handle: int, child: subprocess.Popen[bytes]) -> bool
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    return bool(kernel32.AssignProcessToJobObject(job_handle, int(child._handle)))  # type: ignore[attr-defined]
+    child_handle = int(cast("Any", child)._handle)
+    return bool(kernel32.AssignProcessToJobObject(job_handle, child_handle))
 
 
 def _close_windows_job(job_handle: int) -> None:
+    if sys.platform != "win32":
+        return
     import ctypes
     from ctypes import wintypes
 
@@ -138,6 +141,8 @@ def _close_windows_job(job_handle: int) -> None:
 
 def _query_windows_job_active_processes(job_handle: int) -> int:
     """Return the documented count of processes currently associated with a Job."""
+    if sys.platform != "win32":
+        raise OSError("Windows Job Objects are unavailable on this platform")
     import ctypes
     from ctypes import wintypes
 
@@ -178,6 +183,8 @@ def _query_windows_job_active_processes(job_handle: int) -> int:
 
 def _terminate_windows_job_processes(job_handle: int) -> None:
     """Request termination of every process associated with the exact Job identity."""
+    if sys.platform != "win32":
+        raise OSError("Windows Job Objects are unavailable on this platform")
     import ctypes
     from ctypes import wintypes
 
@@ -283,7 +290,7 @@ def _zombie_count() -> int | None:
         return 0
     try:
         return sum(
-            child.status() == psutil.STATUS_ZOMBIE
+            bool(child.status() == psutil.STATUS_ZOMBIE)
             for child in psutil.Process().children(recursive=True)
         )
     except (psutil.AccessDenied, psutil.Error):
@@ -302,8 +309,8 @@ def _snapshot_identity(pid: int) -> _ProcessIdentity | None:
         process = psutil.Process(pid)
         create_time = process.create_time()
         ppid = process.ppid()
-        pgid = None if sys.platform == "win32" else int(os.getpgid(pid))  # type: ignore[attr-defined]
-        sid = None if sys.platform == "win32" else int(os.getsid(pid))  # type: ignore[attr-defined]
+        pgid = None if sys.platform == "win32" else int(cast("Any", os).getpgid(pid))
+        sid = None if sys.platform == "win32" else int(cast("Any", os).getsid(pid))
         return _ProcessIdentity(
             pid=pid,
             create_time=create_time,
@@ -416,7 +423,7 @@ def _reap_posix_descendants(
 
 def _process_group_exists(pgid: int) -> bool:
     try:
-        os.killpg(pgid, 0)  # type: ignore[attr-defined]
+        cast("Any", os).killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -456,7 +463,7 @@ def _terminate_posix_group(
     if not _process_group_exists(pgid):
         return members
     try:
-        os.killpg(pgid, signal.SIGTERM)  # type: ignore[attr-defined]
+        cast("Any", os).killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         return members
     except OSError as exc:
@@ -467,7 +474,7 @@ def _terminate_posix_group(
         return members
     members.update(_snapshot_posix_group(pgid, sid))
     try:
-        os.killpg(pgid, getattr(signal, "SIGKILL", 9))  # type: ignore[attr-defined]
+        cast("Any", os).killpg(pgid, getattr(signal, "SIGKILL", 9))
     except ProcessLookupError:
         return members
     except OSError as exc:
@@ -657,16 +664,18 @@ def run_command(
                 os.killpg(pgid, signum)
         elif child.poll() is None:
             with suppress(OSError, ValueError):
+                sigbreak = int(getattr(signal, "SIGBREAK", signal.SIGTERM))
                 console_signal = (
-                    signal.CTRL_BREAK_EVENT
-                    if signum in (signal.SIGINT, signal.SIGBREAK)
+                    int(getattr(signal, "CTRL_BREAK_EVENT", sigbreak))
+                    if signum in (signal.SIGINT, sigbreak)
                     else signum
                 )
                 child.send_signal(console_signal)
 
     try:
+        sigbreak = int(getattr(signal, "SIGBREAK", signal.SIGTERM))
         signal_set = (
-            (signal.SIGINT, signal.SIGBREAK)
+            (signal.SIGINT, sigbreak)
             if sys.platform == "win32"
             else (signal.SIGINT, signal.SIGTERM)
         )
@@ -684,7 +693,11 @@ def run_command(
                 raise FileNotFoundError(executable)
         elif shutil.which(executable, path=effective_env.get("PATH")) is None:
             raise FileNotFoundError(executable)
-        creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+        creation_flags = (
+            int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            if sys.platform == "win32"
+            else 0
+        )
         launch_command = _windows_wrapper_command(command) if sys.platform == "win32" else command
         if sys.platform == "win32":
             child = subprocess.Popen(
@@ -722,12 +735,8 @@ def run_command(
                 windows_job = None
             else:
                 windows_job_assigned = True
-        pgid = (
-            child.pid if sys.platform == "win32" else int(os.getpgid(child.pid))  # type: ignore[attr-defined]
-        )
-        sid = (
-            None if sys.platform == "win32" else int(os.getsid(child.pid))  # type: ignore[attr-defined]
-        )
+        pgid = child.pid if sys.platform == "win32" else int(cast("Any", os).getpgid(child.pid))
+        sid = None if sys.platform == "win32" else int(cast("Any", os).getsid(child.pid))
         result.diagnostics.update(
             {
                 "child_pid": child.pid,
