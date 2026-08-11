@@ -25,6 +25,9 @@ TIMEOUT_EXIT_CODE = 124
 _TRACK_INTERVAL_SECONDS = 0.02
 _TERMINATE_GRACE_SECONDS = 1.0
 _KILL_GRACE_SECONDS = 2.0
+_WINDOWS_JOB_WAIT_SECONDS = 2.0
+_WINDOWS_JOB_POLL_SECONDS = 0.02
+_WINDOWS_JOB_TERMINATE_EXIT_CODE = 1
 _READER_DRAIN_SECONDS = 0.25
 _READER_STOP_SECONDS = 1.0
 _SUBREAPER_LOCK = threading.Lock()
@@ -133,6 +136,121 @@ def _close_windows_job(job_handle: int) -> None:
     kernel32.CloseHandle(job_handle)
 
 
+def _query_windows_job_active_processes(job_handle: int) -> int:
+    """Return the documented count of processes currently associated with a Job."""
+    import ctypes
+    from ctypes import wintypes
+
+    class JobObjectBasicAccountingInformation(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_longlong),
+            ("TotalKernelTime", ctypes.c_longlong),
+            ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+            ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    information = JobObjectBasicAccountingInformation()
+    succeeded = kernel32.QueryInformationJobObject(
+        job_handle,
+        1,
+        ctypes.byref(information),
+        ctypes.sizeof(information),
+        None,
+    )
+    if not succeeded:
+        error = ctypes.get_last_error()
+        raise OSError(error, f"QueryInformationJobObject failed with WinError {error}")
+    return int(information.ActiveProcesses)
+
+
+def _terminate_windows_job_processes(job_handle: int) -> None:
+    """Request termination of every process associated with the exact Job identity."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    if not kernel32.TerminateJobObject(job_handle, _WINDOWS_JOB_TERMINATE_EXIT_CODE):
+        error = ctypes.get_last_error()
+        raise OSError(error, f"TerminateJobObject failed with WinError {error}")
+
+
+def _finalize_windows_job(
+    job_handle: int,
+    warnings: list[str],
+) -> dict[str, object]:
+    """Terminate an assigned Job and confirm zero active processes before close."""
+    diagnostics: dict[str, object] = {
+        "deadline_seconds": _WINDOWS_JOB_WAIT_SECONDS,
+        "active_before_termination": None,
+        "termination_requested": False,
+        "termination_succeeded": None,
+        "termination_confirmed": False,
+        "active_at_wait_end": None,
+        "wait_duration_seconds": 0.0,
+    }
+    try:
+        active_processes = _query_windows_job_active_processes(job_handle)
+        diagnostics["active_before_termination"] = active_processes
+    except OSError as exc:
+        active_processes = None
+        diagnostics["initial_query_error"] = str(exc)
+
+    if active_processes == 0:
+        diagnostics["termination_confirmed"] = True
+        diagnostics["active_at_wait_end"] = 0
+        return diagnostics
+
+    diagnostics["termination_requested"] = True
+    try:
+        _terminate_windows_job_processes(job_handle)
+        diagnostics["termination_succeeded"] = True
+    except OSError as exc:
+        diagnostics["termination_succeeded"] = False
+        diagnostics["terminate_error"] = str(exc)
+        warnings.append(f"Unable to terminate Windows Job Object: {exc}")
+        return diagnostics
+
+    wait_started = time.monotonic()
+    deadline = wait_started + _WINDOWS_JOB_WAIT_SECONDS
+    waiter = threading.Event()
+    while True:
+        try:
+            active_processes = _query_windows_job_active_processes(job_handle)
+            diagnostics["active_at_wait_end"] = active_processes
+        except OSError as exc:
+            diagnostics["query_error"] = str(exc)
+            warnings.append(f"Unable to confirm Windows Job Object termination: {exc}")
+            break
+        if active_processes == 0:
+            diagnostics["termination_confirmed"] = True
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            warnings.append(
+                "Windows Job Object termination deadline expired with "
+                f"{active_processes} active process(es)."
+            )
+            break
+        waiter.wait(min(_WINDOWS_JOB_POLL_SECONDS, remaining))
+    diagnostics["wait_duration_seconds"] = time.monotonic() - wait_started
+    return diagnostics
+
+
 @dataclass
 class RunResult:
     """Result of a wrapped process execution."""
@@ -199,14 +317,14 @@ def _snapshot_identity(pid: int) -> _ProcessIdentity | None:
 
 def _identity_exists(identity: _ProcessIdentity) -> bool:
     current = _snapshot_identity(identity.pid)
-    return current is not None and abs(current.create_time - identity.create_time) < 0.01
+    return bool(current is not None and abs(current.create_time - identity.create_time) < 0.01)
 
 
 def _identity_is_live(identity: _ProcessIdentity) -> bool:
     if not _identity_exists(identity):
         return False
     try:
-        return psutil.Process(identity.pid).status() != psutil.STATUS_ZOMBIE
+        return bool(psutil.Process(identity.pid).status() != psutil.STATUS_ZOMBIE)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
 
@@ -271,9 +389,7 @@ def _reap_posix_descendants(
     warnings: list[str],
 ) -> None:
     """Reap only recorded descendants, with create-time protection against PID reuse."""
-    pending = {
-        pid: identity for pid, identity in identities.items() if pid != direct_child_pid
-    }
+    pending = {pid: identity for pid, identity in identities.items() if pid != direct_child_pid}
     deadline = time.monotonic() + _KILL_GRACE_SECONDS
     while pending and time.monotonic() < deadline:
         for pid, identity in list(pending.items()):
@@ -281,7 +397,7 @@ def _reap_posix_descendants(
                 pending.pop(pid, None)
                 continue
             try:
-                waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+                waited_pid, _ = os.waitpid(pid, int(getattr(os, "WNOHANG", 1)))
             except ChildProcessError:
                 continue
             except OSError:
@@ -294,9 +410,7 @@ def _reap_posix_descendants(
     if remaining:
         warnings.append(
             "POSIX could not confirm reaping of descendant identities: "
-            + ", ".join(
-                f"{identity.pid}@{identity.create_time:.6f}" for identity in remaining
-            )
+            + ", ".join(f"{identity.pid}@{identity.create_time:.6f}" for identity in remaining)
         )
 
 
@@ -378,8 +492,7 @@ def _terminate_posix_identities(
             continue
         except OSError as exc:
             warnings.append(
-                f"Unable to terminate descendant {identity.pid}@"
-                f"{identity.create_time:.6f}: {exc}"
+                f"Unable to terminate descendant {identity.pid}@{identity.create_time:.6f}: {exc}"
             )
     deadline = time.monotonic() + _TERMINATE_GRACE_SECONDS
     while alive and time.monotonic() < deadline:
@@ -403,9 +516,7 @@ def _terminate_posix_identities(
     if alive:
         warnings.append(
             "POSIX descendants remained live after SIGKILL: "
-            + ", ".join(
-                f"{identity.pid}@{identity.create_time:.6f}" for identity in alive
-            )
+            + ", ".join(f"{identity.pid}@{identity.create_time:.6f}" for identity in alive)
         )
 
 
@@ -480,9 +591,9 @@ def _tree_cleanup_required(
         return True
     if sys.platform == "win32":
         return any(_identity_exists(identity) for identity in descendants.values())
-    return (
-        pgid is not None and _process_group_has_live_members(pgid, sid)
-    ) or any(_identity_is_live(identity) for identity in descendants.values())
+    return (pgid is not None and _process_group_has_live_members(pgid, sid)) or any(
+        _identity_is_live(identity) for identity in descendants.values()
+    )
 
 
 def run_command(
@@ -523,6 +634,11 @@ def run_command(
     stderr_thread: threading.Thread | None = None
     old_handlers: dict[int, Any] = {}
     tree_cleanup_done = False
+    cleanup_required: bool | None = None
+    psutil_tree_cleanup_used = False
+    windows_job_created = False
+    windows_job_assigned = False
+    windows_job_cleanup: dict[str, object] | None = None
     wait_started = 0.0
     wait_finished = 0.0
     join_started = 0.0
@@ -593,6 +709,7 @@ def run_command(
             )
         if sys.platform == "win32":
             windows_job = _create_windows_kill_job()
+            windows_job_created = windows_job is not None
             if windows_job is None:
                 result.warnings.append(
                     "Windows Job Object creation failed; using psutil tree fallback."
@@ -603,6 +720,8 @@ def run_command(
                 )
                 _close_windows_job(windows_job)
                 windows_job = None
+            else:
+                windows_job_assigned = True
         pgid = (
             child.pid if sys.platform == "win32" else int(os.getpgid(child.pid))  # type: ignore[attr-defined]
         )
@@ -737,9 +856,11 @@ def run_command(
         if cleanup_required:
             _terminate_tree(child, pgid, sid, tracked_descendants, result.warnings)
             tree_cleanup_done = True
+            psutil_tree_cleanup_used = sys.platform == "win32"
             with descendants_lock:
                 descendant_identities.update(tracked_descendants)
         if windows_job is not None:
+            windows_job_cleanup = _finalize_windows_job(windows_job, result.warnings)
             _close_windows_job(windows_job)
             windows_job = None
 
@@ -754,9 +875,9 @@ def run_command(
         for pipe in (child.stdout, child.stderr):
             if pipe is not None and not pipe.closed:
                 pipe.close()
-        for reader in (stdout_thread, stderr_thread):
-            if reader is not None and reader.is_alive():
-                reader.join(timeout=_READER_STOP_SECONDS)
+        for final_reader in (stdout_thread, stderr_thread):
+            if final_reader is not None and final_reader.is_alive():
+                final_reader.join(timeout=_READER_STOP_SECONDS)
 
         if result.timed_out:
             result.exit_code = TIMEOUT_EXIT_CODE
@@ -788,35 +909,39 @@ def run_command(
                 final_group_snapshot = _snapshot_posix_group(pgid, sid)
                 final_group_snapshot.pop(child.pid, None)
                 final_descendants.update(final_group_snapshot)
-            if not tree_cleanup_done and _tree_cleanup_required(
+            final_cleanup_required = _tree_cleanup_required(
                 child,
                 pgid,
                 sid,
                 final_descendants,
                 forced=child.poll() is None,
-            ):
+            )
+            if cleanup_required is None:
+                cleanup_required = final_cleanup_required
+            if not tree_cleanup_done and final_cleanup_required:
                 _terminate_tree(child, pgid, sid, final_descendants, result.warnings)
                 tree_cleanup_done = True
+                psutil_tree_cleanup_used = sys.platform == "win32"
                 with descendants_lock:
                     descendant_identities.update(final_descendants)
             if windows_job is not None:
+                windows_job_cleanup = _finalize_windows_job(windows_job, result.warnings)
                 _close_windows_job(windows_job)
                 windows_job = None
             for pipe in (child.stdout, child.stderr):
                 if pipe is not None and not pipe.closed:
                     pipe.close()
-        for reader in (stdout_thread, stderr_thread):
-            if reader is not None and reader.is_alive():
-                reader.join(timeout=_READER_STOP_SECONDS)
+        for cleanup_reader in (stdout_thread, stderr_thread):
+            if cleanup_reader is not None and cleanup_reader.is_alive():
+                cleanup_reader.join(timeout=_READER_STOP_SECONDS)
         cleanup_threads = [
-            thread.name
-            for thread in (tracker_thread, stdout_thread, stderr_thread)
-            if thread is not None and thread.is_alive()
+            cleanup_thread.name
+            for cleanup_thread in (tracker_thread, stdout_thread, stderr_thread)
+            if cleanup_thread is not None and cleanup_thread.is_alive()
         ]
         if cleanup_threads:
             result.warnings.append(
-                "Internal cleanup failure; threads did not exit: "
-                + ", ".join(cleanup_threads)
+                "Internal cleanup failure; threads did not exit: " + ", ".join(cleanup_threads)
             )
             result.exit_code = -1
         _release_linux_subreaper(subreaper_acquired, result.warnings)
@@ -838,9 +963,7 @@ def run_command(
                     "sid": identity.sid,
                     "ppid": identity.ppid,
                 }
-                for identity in sorted(
-                    descendant_identities.values(), key=lambda item: item.pid
-                )
+                for identity in sorted(descendant_identities.values(), key=lambda item: item.pid)
             ]
         result.diagnostics.update(
             {
@@ -849,9 +972,9 @@ def run_command(
                 "descendant_identities": descendant_identity_snapshot,
                 "received_signal": received_signal,
                 "reader_threads_alive": [
-                    thread.name
-                    for thread in (stdout_thread, stderr_thread)
-                    if thread is not None and thread.is_alive()
+                    reader_thread.name
+                    for reader_thread in (stdout_thread, stderr_thread)
+                    if reader_thread is not None and reader_thread.is_alive()
                 ],
                 "monitor_thread_alive": bool(tracker_thread and tracker_thread.is_alive()),
                 "stdout_pipe_closed": bool(
@@ -870,6 +993,13 @@ def run_command(
                 "thread_count_after": threading.active_count(),
                 "zombie_count_before": zombie_count_before,
                 "zombie_count_after": _zombie_count(),
+                "windows_job_created": windows_job_created,
+                "windows_job_assigned": windows_job_assigned,
+                "windows_job_used": windows_job_created and windows_job_assigned,
+                "tracker_saw_descendant_count": len(descendant_identity_snapshot),
+                "cleanup_required": cleanup_required,
+                "psutil_tree_cleanup_used": psutil_tree_cleanup_used,
+                "windows_job_cleanup": windows_job_cleanup,
             }
         )
 

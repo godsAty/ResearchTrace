@@ -15,7 +15,7 @@ import psutil
 import pytest
 
 from researchtrace.capture import process_runner
-from researchtrace.capture.process_runner import run_command
+from researchtrace.capture.process_runner import RunResult, run_command
 
 
 def _kill_if_alive(pid: int) -> None:
@@ -68,8 +68,114 @@ def test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path: Path) ->
     try:
         with pytest.raises(psutil.NoSuchProcess):
             psutil.Process(grandchild_pid)
+        if os.name == "nt":
+            assert result.diagnostics["windows_job_used"] is True
+            job_cleanup = result.diagnostics["windows_job_cleanup"]
+            assert isinstance(job_cleanup, dict)
+            assert job_cleanup["termination_confirmed"] is True
+            assert job_cleanup["active_at_wait_end"] == 0
     finally:
         _kill_if_alive(grandchild_pid)
+
+
+def _run_tracked_devnull_grandchild(tmp_path: Path) -> tuple[int, RunResult]:
+    child_code = (
+        "import subprocess,sys,time;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
+        "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
+        "print(p.pid,flush=True);time.sleep(0.3)"
+    )
+    result = run_command(
+        [sys.executable, "-c", child_code],
+        tmp_path,
+        monitor_resources=False,
+    )
+    return int(result.stdout_lines[0].strip()), result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object fallback test")
+def test_windows_job_creation_failure_preserves_psutil_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process_runner, "_create_windows_kill_job", lambda: None)
+
+    grandchild_pid, result = _run_tracked_devnull_grandchild(tmp_path)
+    try:
+        with pytest.raises(psutil.NoSuchProcess):
+            psutil.Process(grandchild_pid)
+        assert result.diagnostics["windows_job_created"] is False
+        assert result.diagnostics["windows_job_used"] is False
+        assert result.diagnostics["psutil_tree_cleanup_used"] is True
+        assert any("creation failed" in warning for warning in result.warnings)
+    finally:
+        _kill_if_alive(grandchild_pid)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object fallback test")
+def test_windows_job_assignment_failure_preserves_psutil_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process_runner, "_assign_windows_job", lambda _job, _child: False)
+
+    grandchild_pid, result = _run_tracked_devnull_grandchild(tmp_path)
+    try:
+        with pytest.raises(psutil.NoSuchProcess):
+            psutil.Process(grandchild_pid)
+        assert result.diagnostics["windows_job_created"] is True
+        assert result.diagnostics["windows_job_assigned"] is False
+        assert result.diagnostics["windows_job_used"] is False
+        assert result.diagnostics["psutil_tree_cleanup_used"] is True
+        assert any("assignment failed" in warning for warning in result.warnings)
+    finally:
+        _kill_if_alive(grandchild_pid)
+
+
+def test_windows_job_deadline_is_reported_not_claimed_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        process_runner,
+        "_query_windows_job_active_processes",
+        lambda _job: 1,
+    )
+    monkeypatch.setattr(
+        process_runner,
+        "_terminate_windows_job_processes",
+        lambda _job: None,
+    )
+    monkeypatch.setattr(process_runner, "_WINDOWS_JOB_WAIT_SECONDS", 0.0)
+    warnings: list[str] = []
+
+    diagnostics = process_runner._finalize_windows_job(123, warnings)
+
+    assert diagnostics["termination_requested"] is True
+    assert diagnostics["termination_succeeded"] is True
+    assert diagnostics["termination_confirmed"] is False
+    assert diagnostics["active_at_wait_end"] == 1
+    assert any("deadline expired" in warning for warning in warnings)
+
+
+def test_process_identity_rejects_pid_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = process_runner._ProcessIdentity(
+        pid=123,
+        create_time=10.0,
+        pgid=None,
+        sid=None,
+        ppid=1,
+    )
+    reused = process_runner._ProcessIdentity(
+        pid=123,
+        create_time=11.0,
+        pgid=None,
+        sid=None,
+        ppid=999,
+    )
+    monkeypatch.setattr(process_runner, "_snapshot_identity", lambda _pid: reused)
+
+    assert process_runner._identity_exists(original) is False
+    assert process_runner._identity_is_live(original) is False
 
 
 def test_timeout_terminates_tree_and_preserves_output(tmp_path: Path) -> None:
