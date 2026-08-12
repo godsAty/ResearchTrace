@@ -9,12 +9,9 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FREEZE = ROOT / ".test-results" / "freeze"
 RUNTIME = ROOT / "dist" / "windows" / "runtime"
 WINDOWS_DIST = ROOT / "dist" / "windows"
 SETUP = WINDOWS_DIST / "ResearchTrace-Setup-0.1.0.exe"
-FORMAL_WHEEL = ROOT / "dist" / "researchtrace-0.1.0-py3-none-any.whl"
-FORMAL_WHEEL_SHA256 = "481a0743527f5afee5b6701d0a1c0daaf725bc5d2a6fc8a16c6f739590ce3bea"
 
 REQUIRED_PATHS = (
     ".github",
@@ -26,7 +23,6 @@ REQUIRED_PATHS = (
     "web",
     "pyproject.toml",
     "uv.lock",
-    "dist/researchtrace-0.1.0-py3-none-any.whl",
     "dist/windows/ResearchTrace-Setup-0.1.0.exe",
     "dist/windows/ResearchTrace-Setup-0.1.0.exe.sha256",
     "dist/windows/installer-manifest.json",
@@ -34,7 +30,6 @@ REQUIRED_PATHS = (
     "dist/windows/installer-file-hashes.json",
     "dist/windows/runtime",
     "dist/windows/runtime/manifest.json",
-    ".test-results/freeze",
 )
 
 REQUIRED_EVIDENCE = (
@@ -95,6 +90,16 @@ def load_record_verifier():
     return module
 
 
+def load_release_identity_module():
+    module_path = Path(__file__).with_name("release_identity.py")
+    spec = importlib.util.spec_from_file_location("handoff_release_identity", module_path)
+    if not spec or not spec.loader:
+        raise RuntimeError("cannot load release identity validator")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def verify_manifest_rows(rows: list[dict[str, object]], source_resolver) -> list[str]:
     mismatches: list[str] = []
     seen: set[str] = set()
@@ -115,12 +120,27 @@ def verify_manifest_rows(rows: list[dict[str, object]], source_resolver) -> list
     return mismatches
 
 
-def verify_handoff(root: Path = ROOT) -> dict[str, object]:
-    freeze = root / ".test-results" / "freeze"
+def verify_handoff(
+    root: Path = ROOT,
+    *,
+    release_identity_path: Path,
+    wheel: Path,
+    evidence_root: Path,
+    expected_source_commit: str,
+) -> dict[str, object]:
+    identity_module = load_release_identity_module()
+    freeze = identity_module.validate_evidence_root(
+        evidence_root, root, allow_historical_readonly=True
+    )
+    identity_module.validate_identity(
+        release_identity_path,
+        wheel,
+        root / "pyproject.toml",
+        expected_source_commit=expected_source_commit,
+    )
     runtime = root / "dist" / "windows" / "runtime"
     windows_dist = root / "dist" / "windows"
     setup = windows_dist / SETUP.name
-    formal_wheel = root / "dist" / FORMAL_WHEEL.name
     missing_paths = [relative for relative in REQUIRED_PATHS if not (root / relative).exists()]
     missing_evidence = [name for name in REQUIRED_EVIDENCE if not (freeze / name).is_file()]
     invalid_json: list[str] = []
@@ -132,8 +152,6 @@ def verify_handoff(root: Path = ROOT) -> dict[str, object]:
                 invalid_json.append(path.relative_to(freeze).as_posix())
 
     hash_mismatches: list[str] = []
-    if formal_wheel.is_file() and sha256(formal_wheel) != FORMAL_WHEEL_SHA256:
-        hash_mismatches.append("formal-wheel")
     setup_hash = sha256(setup) if setup.is_file() else None
     sha_file = windows_dist / f"{SETUP.name}.sha256"
     if sha_file.is_file():
@@ -223,8 +241,17 @@ def verify_handoff(root: Path = ROOT) -> dict[str, object]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only Windows audit handoff verification")
-    parser.parse_args()
-    result = verify_handoff()
+    parser.add_argument("--release-identity", type=Path, required=True)
+    parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--evidence-root", type=Path, required=True)
+    args = parser.parse_args()
+    result = verify_handoff(
+        release_identity_path=args.release_identity,
+        wheel=args.wheel,
+        evidence_root=args.evidence_root,
+        expected_source_commit=args.source_commit,
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["audit_handoff_complete"] else 2
 

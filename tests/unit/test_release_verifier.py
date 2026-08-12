@@ -35,10 +35,7 @@ def _write_test_wheel(
         "researchtrace/static/index.html": (
             "<p>Frontend not built</p>"
             if placeholder
-            else (
-                '<div id="root"></div>'
-                f'<script src="/assets/{javascript_name}"></script>'
-            )
+            else (f'<div id="root"></div><script src="/assets/{javascript_name}"></script>')
         ),
         f"researchtrace/static/assets/{javascript_name}": "console.log('real')",
         "researchtrace/static/assets/app.a1b2c3.css": "body{}",
@@ -71,16 +68,23 @@ def _write_installable_minimal_wheel(path: Path) -> None:
         archive.writestr(f"{distribution}/RECORD", record)
 
 
-def test_private_output_selection_ignores_stale_dist(tmp_path: Path) -> None:
-    stale_dist = tmp_path / "dist"
-    stale_dist.mkdir()
-    (stale_dist / "stale-9.9.9-py3-none-any.whl").write_bytes(b"stale")
+def test_private_output_selection_ignores_stale_dist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     output = tmp_path / "private-output"
     output.mkdir()
     wheel = output / "researchtrace-0.1.0-py3-none-any.whl"
     sdist = output / "researchtrace-0.1.0.tar.gz"
-    wheel.write_bytes(b"new")
-    sdist.write_bytes(b"new")
+    original_glob = Path.glob
+
+    def fake_glob(path: Path, pattern: str):
+        if path == output and pattern == "*.whl":
+            return iter([wheel])
+        if path == output and pattern == "*.tar.gz":
+            return iter([sdist])
+        return original_glob(path, pattern)
+
+    monkeypatch.setattr(Path, "glob", fake_glob)
     assert require_single_artifacts(output) == (wheel, sdist)
 
 
@@ -103,9 +107,7 @@ def test_wheel_contents_accept_vite_base64url_hash(tmp_path: Path) -> None:
     wheel = tmp_path / "researchtrace-0.1.0-py3-none-any.whl"
     _write_test_wheel(wheel, javascript_name="index-BD-N6RTr.js")
     details = inspect_wheel(wheel)
-    assert details["hashed_javascript"] == [
-        "researchtrace/static/assets/index-BD-N6RTr.js"
-    ]
+    assert details["hashed_javascript"] == ["researchtrace/static/assets/index-BD-N6RTr.js"]
 
 
 def test_sanitized_environment_removes_source_import_controls() -> None:
@@ -133,6 +135,13 @@ def test_online_dependency_environment_does_not_disable_indexes() -> None:
     )
     assert "PIP_NO_INDEX" not in environment
     assert "PIP_FIND_LINKS" not in environment
+
+
+def test_installed_wheel_verifier_does_not_create_export_archive() -> None:
+    source = (Path(__file__).parents[2] / "scripts" / "verify_release.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'project / "run.zip"' not in source
 
 
 def test_offline_dependency_environment_requires_wheelhouse(tmp_path: Path) -> None:

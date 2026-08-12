@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -12,12 +13,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "dist" / "windows" / "runtime"
 OUTPUT = ROOT / "dist" / "windows"
-FREEZE = ROOT / ".test-results" / "freeze"
 SETUP = OUTPUT / "ResearchTrace-Setup-0.1.0.exe"
 README = ROOT / "packaging" / "windows" / "README.md"
-WHEEL = ROOT / "dist" / "researchtrace-0.1.0-py3-none-any.whl"
-EXPECTED_WHEEL = "481a0743527f5afee5b6701d0a1c0daaf725bc5d2a6fc8a16c6f739590ce3bea"
 PROVENANCE = OUTPUT / "windows-runtime-wheel-provenance.json"
+
+
+def load_release_identity_module():
+    module_path = Path(__file__).with_name("release_identity.py")
+    spec = importlib.util.spec_from_file_location("audit_release_identity", module_path)
+    if not spec or not spec.loader:
+        raise RuntimeError("cannot load release identity validator")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sha256(path: Path) -> str:
@@ -145,14 +153,24 @@ def main() -> int:
         action="store_true",
         help="Audit and write installer inputs before the executable is compiled",
     )
+    parser.add_argument("--release-identity", type=Path, required=True)
+    parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--evidence-root", type=Path, required=True)
     args = parser.parse_args()
-    required = [RUNTIME, README, WHEEL, PROVENANCE]
+    identity = load_release_identity_module()
+    evidence_root = identity.validate_evidence_root(args.evidence_root, ROOT)
+    identity.validate_identity(
+        args.release_identity,
+        args.wheel,
+        ROOT / "pyproject.toml",
+        expected_source_commit=args.source_commit,
+    )
+    required = [RUNTIME, README, args.wheel, PROVENANCE]
     if not args.inputs_only:
         required.append(SETUP)
     if not all(path.exists() for path in required):
         raise SystemExit("required installer input or artifact is missing")
-    if sha256(WHEEL) != EXPECTED_WHEEL:
-        raise SystemExit("audited Wheel hash changed")
 
     files = sorted(path for path in RUNTIME.rglob("*") if path.is_file())
     rows = []
@@ -351,9 +369,9 @@ def main() -> int:
     write_json(OUTPUT / "installer-file-hashes.json", hashes)
     write_json(OUTPUT / "installer-privacy-scan.json", privacy)
     if args.inputs_only:
-        write_json(FREEZE / "windows-installer-input-manifest-prebuild.json", manifest)
-        write_json(FREEZE / "windows-installer-file-hashes-prebuild.json", hashes)
-        write_json(FREEZE / "windows-installer-privacy-scan-prebuild.json", privacy)
+        write_json(evidence_root / "windows-installer-input-manifest-prebuild.json", manifest)
+        write_json(evidence_root / "windows-installer-file-hashes-prebuild.json", hashes)
+        write_json(evidence_root / "windows-installer-privacy-scan-prebuild.json", privacy)
         print(json.dumps({"inputs": manifest, "privacy": privacy}, ensure_ascii=False))
         return 0 if privacy["passed"] else 2
 
@@ -378,12 +396,12 @@ def main() -> int:
     }
     write_json(OUTPUT / "installer-manifest.json", installer)
     (OUTPUT / f"{SETUP.name}.sha256").write_text(f"{setup_hash}  {SETUP.name}\n", encoding="ascii")
-    write_json(FREEZE / "windows-installer-manifest.json", installer)
-    write_json(FREEZE / "windows-installer-input-manifest.json", manifest)
-    write_json(FREEZE / "windows-installer-file-hashes.json", hashes)
-    write_json(FREEZE / "windows-installer-privacy-scan.json", privacy)
-    write_json(FREEZE / "windows-installer-privacy-scan-final.json", privacy)
-    (FREEZE / "windows-installer-hash.txt").write_text(
+    write_json(evidence_root / "windows-installer-manifest.json", installer)
+    write_json(evidence_root / "windows-installer-input-manifest.json", manifest)
+    write_json(evidence_root / "windows-installer-file-hashes.json", hashes)
+    write_json(evidence_root / "windows-installer-privacy-scan.json", privacy)
+    write_json(evidence_root / "windows-installer-privacy-scan-final.json", privacy)
+    (evidence_root / "windows-installer-hash.txt").write_text(
         f"{setup_hash}  {SETUP.name}\n", encoding="ascii"
     )
     print(json.dumps({"installer": installer, "privacy": privacy}, ensure_ascii=False))

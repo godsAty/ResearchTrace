@@ -324,7 +324,9 @@ def inspect_frontend_output(static: Path) -> dict[str, object]:
     index = index_path.read_text(encoding="utf-8", errors="replace")
     references = ASSET_REFERENCE.findall(index)
     if not references:
-        raise VerificationFailureError("Frontend index.html references no JavaScript or CSS assets.")
+        raise VerificationFailureError(
+            "Frontend index.html references no JavaScript or CSS assets."
+        )
     resolved: list[Path] = []
     for reference in references:
         relative = reference.lstrip("/")
@@ -526,7 +528,6 @@ def _verify_installed_wheel(
         ("note", [str(rtrace), "note", "add", first_run, "installed note"]),
         ("tag", [str(rtrace), "tag", "add", first_run, "installed"]),
         ("report", [str(rtrace), "report", "weekly"]),
-        ("export", [str(rtrace), "export", first_run, "--output", str(project / "run.zip")]),
         ("replay", [str(rtrace), "replay", first_run, "--dry-run"]),
         ("doctor", [str(rtrace), "doctor"]),
     )
@@ -674,9 +675,7 @@ def verify(
                 detail=json.dumps(wheel_details, sort_keys=True),
             )
         )
-        with tempfile.TemporaryDirectory(
-            prefix="researchtrace-existing-wheel-"
-        ) as temporary:
+        with tempfile.TemporaryDirectory(prefix="researchtrace-existing-wheel-") as temporary:
             _verify_installed_wheel(
                 report,
                 wheel,

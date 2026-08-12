@@ -2,6 +2,13 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ExternalWorkRoot,
+    [Parameter(Mandatory = $true)]
+    [string]$ReleaseIdentityPath,
+    [Parameter(Mandatory = $true)]
+    [string]$EvidenceRoot,
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string]$SourceCommit,
     [string]$PythonDownloadUrl = 'https://www.python.org/ftp/python/3.13.2/python-3.13.2-embed-amd64.zip',
     [string]$PythonExecutable = 'python',
     [string]$InnoSetupCompiler,
@@ -18,7 +25,7 @@ $RequiredProjectPaths = @(
     'pyproject.toml',
     'uv.lock',
     'src\researchtrace',
-    'dist\researchtrace-0.1.0-py3-none-any.whl'
+    'packaging\windows\release_identity.py'
 )
 foreach ($RelativePath in $RequiredProjectPaths) {
     if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot $RelativePath))) {
@@ -26,11 +33,18 @@ foreach ($RelativePath in $RequiredProjectPaths) {
     }
 }
 
-$WheelPath = Join-Path $ProjectRoot 'dist\researchtrace-0.1.0-py3-none-any.whl'
-$ExpectedWheelHash = '481a0743527f5afee5b6701d0a1c0daaf725bc5d2a6fc8a16c6f739590ce3bea'
-if (-not (Test-Path -LiteralPath $WheelPath -PathType Leaf)) { throw "Required wheel is missing" }
-$WheelHash = (Get-FileHash -LiteralPath $WheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($WheelHash -ne $ExpectedWheelHash) { throw "Audited wheel hash mismatch: $WheelHash" }
+$ReleaseIdentityPath = [IO.Path]::GetFullPath($ReleaseIdentityPath)
+$EvidenceRoot = [IO.Path]::GetFullPath($EvidenceRoot)
+if (-not (Test-Path -LiteralPath $ReleaseIdentityPath -PathType Leaf)) { throw "ReleaseIdentityPath is missing" }
+$ReleaseIdentity = Get-Content -LiteralPath $ReleaseIdentityPath -Raw | ConvertFrom-Json
+$WheelFilename = [string]$ReleaseIdentity.wheel_filename
+if ([IO.Path]::GetFileName($WheelFilename) -ne $WheelFilename -or -not $WheelFilename.EndsWith('.whl', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'release identity wheel_filename is unsafe'
+}
+$WheelPath = Join-Path (Join-Path $ProjectRoot 'dist') $WheelFilename
+& $PythonExecutable (Join-Path $PSScriptRoot 'release_identity.py') --identity $ReleaseIdentityPath --wheel $WheelPath --pyproject (Join-Path $ProjectRoot 'pyproject.toml') --source-commit $SourceCommit
+if ($LASTEXITCODE -ne 0) { throw "release identity validation failed with exit code $LASTEXITCODE" }
+$WheelHash = $ReleaseIdentity.wheel_sha256
 if ($ValidateProjectOnly) {
     [ordered]@{ project_root = $ProjectRoot; project_identity = $true; wheel_sha256 = $WheelHash } | ConvertTo-Json -Compress
     return
@@ -46,7 +60,20 @@ $Wheelhouse = Join-Path $ExternalWorkRoot 'wheelhouse'
 $WheelhouseLockManifest = Join-Path $ExternalWorkRoot 'locked-wheelhouse-manifest.json'
 $PythonZip = Join-Path $DownloadRoot 'python-3.13.2-embed-amd64.zip'
 $RuntimeRoot = Join-Path $ProjectRoot 'dist\windows\runtime'
-$EvidenceRoot = Join-Path $ProjectRoot '.test-results\freeze'
+$ProtectedFreeze = [IO.Path]::GetFullPath((Join-Path $ProjectRoot '.test-results\freeze'))
+$GitMetadata = [IO.Path]::GetFullPath((Join-Path $ProjectRoot '.git'))
+if ($EvidenceRoot.Equals($ProtectedFreeze, [StringComparison]::OrdinalIgnoreCase) -or $EvidenceRoot.StartsWith($ProtectedFreeze.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'EvidenceRoot cannot be the historical freeze directory'
+}
+if ($EvidenceRoot.Equals($ProjectRoot, [StringComparison]::OrdinalIgnoreCase) -or $EvidenceRoot.Equals($GitMetadata, [StringComparison]::OrdinalIgnoreCase) -or $EvidenceRoot.StartsWith($GitMetadata.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'EvidenceRoot cannot be the project root or Git metadata'
+}
+$TrackedSourceRoots = @('packaging', 'src', 'tests', 'scripts') | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $ProjectRoot $_)) }
+foreach ($TrackedSourceRoot in $TrackedSourceRoots) {
+    if ($EvidenceRoot.Equals($TrackedSourceRoot, [StringComparison]::OrdinalIgnoreCase) -or $EvidenceRoot.StartsWith($TrackedSourceRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'EvidenceRoot cannot be inside tracked source'
+    }
+}
 $ProvenancePath = Join-Path $EvidenceRoot 'windows-runtime-wheel-provenance.json'
 $RecordIntegrityPath = Join-Path $EvidenceRoot 'windows-runtime-record-integrity.json'
 $RecordDetailsPath = Join-Path $EvidenceRoot 'windows-runtime-record-details.json'
@@ -157,7 +184,7 @@ $PthPath = Join-Path $RuntimeRoot 'python313._pth'
 
 $LockedWheelPaths = @(Get-ChildItem -LiteralPath $Wheelhouse -Filter '*.whl' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
 if ($LockedWheelPaths.Count -eq 0) { throw 'wheelhouse is empty' }
-& $PythonExecutable (Join-Path $PSScriptRoot 'assemble_locked_runtime.py') --manifest $WheelhouseLockManifest --wheelhouse $Wheelhouse --site-packages (Join-Path $RuntimeRoot 'Lib\site-packages') --output $ProvenancePath
+& $PythonExecutable (Join-Path $PSScriptRoot 'assemble_locked_runtime.py') --manifest $WheelhouseLockManifest --wheelhouse $Wheelhouse --site-packages (Join-Path $RuntimeRoot 'Lib\site-packages') --output $ProvenancePath --release-identity $ReleaseIdentityPath --formal-wheel $WheelPath --pyproject (Join-Path $ProjectRoot 'pyproject.toml') --source-commit $SourceCommit
 if ($LASTEXITCODE -ne 0) { throw "deterministic locked Wheel assembly failed with exit code $LASTEXITCODE" }
 Copy-Item -LiteralPath $ProvenancePath -Destination (Join-Path $ProjectRoot 'dist\windows\windows-runtime-wheel-provenance.json') -Force
 
@@ -184,7 +211,7 @@ if ($LASTEXITCODE -ne 0) { throw "runtime does not match uv.lock; verifier exit 
 
 $WheelhouseRows = @(
     Get-ChildItem -LiteralPath $Wheelhouse -File | Sort-Object Name | ForEach-Object {
-        $Domain = if ($_.Name -ieq 'researchtrace-0.1.0-py3-none-any.whl') { 'local-audited-wheel' } else { 'files.pythonhosted.org' }
+        $Domain = if ($_.Name -ieq $ReleaseIdentity.wheel_filename) { 'local-audited-wheel' } else { 'files.pythonhosted.org' }
         [ordered]@{ file = $_.Name; size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); download_domain = $Domain }
     }
 )
@@ -201,7 +228,7 @@ $RuntimeTotalSize = (Get-ChildItem -LiteralPath $RuntimeRoot -Recurse -File | Me
 $RuntimeManifest = [ordered]@{ schema_version = 1; python_version = '3.13.2'; architecture = 'amd64'; wheel_sha256 = $WheelHash; file_count = $RuntimeRows.Count; total_size = $RuntimeTotalSize; files = $RuntimeRows }
 $RuntimeManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $RuntimeRoot 'manifest.json') -Encoding UTF8
 $RuntimeManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'windows-runtime-layout.json') -Encoding UTF8
-$RuntimeManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'installer-file-manifest.json') -Encoding UTF8
+$RuntimeManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'windows-installer-runtime-input-manifest.json') -Encoding UTF8
 
 $DownloadEvidence = [ordered]@{ source = $PythonDownloadUrl; version = '3.13.2'; architecture = 'amd64'; file = 'python-3.13.2-embed-amd64.zip'; size = (Get-Item -LiteralPath $PythonZip).Length; sha256 = (Get-FileHash -LiteralPath $PythonZip -Algorithm SHA256).Hash.ToLowerInvariant() }
 $DownloadEvidence | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'python-embed-download.json') -Encoding UTF8
@@ -214,4 +241,4 @@ if (-not $SkipInstaller) {
 }
 
 $FinalWheelHash = (Get-FileHash -LiteralPath $WheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($FinalWheelHash -ne $ExpectedWheelHash) { throw "Wheel changed during build: $FinalWheelHash" }
+if ($FinalWheelHash -ne $ReleaseIdentity.wheel_sha256) { throw "Wheel changed during build: $FinalWheelHash" }

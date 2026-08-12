@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import stat
 import zipfile
 from pathlib import Path, PurePosixPath
 
-FORMAL_WHEEL_NAME = "researchtrace-0.1.0-py3-none-any.whl"
-FORMAL_WHEEL_SHA256 = "481a0743527f5afee5b6701d0a1c0daaf725bc5d2a6fc8a16c6f739590ce3bea"
 BINARY_SUFFIXES = {".pyd", ".dll", ".so", ".obj", ".lib", ".exe"}
+
+
+def load_release_identity_module():
+    module_path = Path(__file__).with_name("release_identity.py")
+    spec = importlib.util.spec_from_file_location("runtime_release_identity", module_path)
+    if not spec or not spec.loader:
+        raise RuntimeError("cannot load release identity validator")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -116,7 +125,17 @@ def assemble(
     manifest_path: Path,
     wheelhouse: Path,
     site_packages: Path,
+    release_identity_path: Path,
+    formal_wheel_path: Path,
+    pyproject_path: Path,
+    expected_source_commit: str,
 ) -> dict[str, object]:
+    release_identity = load_release_identity_module().validate_identity(
+        release_identity_path,
+        formal_wheel_path,
+        pyproject_path,
+        expected_source_commit=expected_source_commit,
+    )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     packages = list(manifest["packages"])
     if len(packages) != 33:
@@ -138,7 +157,11 @@ def assemble(
         is_researchtrace = canonical_name(str(package["name"])) == "researchtrace"
         if is_researchtrace:
             researchtrace_wheels += 1
-            if wheel_path.name != FORMAL_WHEEL_NAME or actual_wheel_hash != FORMAL_WHEEL_SHA256:
+            if (
+                wheel_path.name != release_identity["wheel_filename"]
+                or actual_wheel_hash != release_identity["wheel_sha256"]
+                or wheel_path.stat().st_size != release_identity["wheel_size"]
+            ):
                 raise ValueError("formal ResearchTrace Wheel identity or hash changed")
 
         with zipfile.ZipFile(wheel_path) as archive:
@@ -224,9 +247,21 @@ def main() -> int:
     parser.add_argument("--wheelhouse", type=Path, required=True)
     parser.add_argument("--site-packages", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--release-identity", type=Path, required=True)
+    parser.add_argument("--formal-wheel", type=Path, required=True)
+    parser.add_argument("--pyproject", type=Path, required=True)
+    parser.add_argument("--source-commit", required=True)
     args = parser.parse_args()
     args.site_packages.mkdir(parents=True, exist_ok=True)
-    result = assemble(args.manifest, args.wheelhouse, args.site_packages)
+    result = assemble(
+        args.manifest,
+        args.wheelhouse,
+        args.site_packages,
+        args.release_identity,
+        args.formal_wheel,
+        args.pyproject,
+        args.source_commit,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

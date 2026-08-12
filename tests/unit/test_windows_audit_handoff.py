@@ -46,3 +46,10 @@ def test_handoff_script_contains_no_archive_creation_or_file_writes() -> None:
     assert "tarfile" not in source
     assert ".write_text(" not in source
     assert ".write_bytes(" not in source
+
+
+def test_handoff_requires_explicit_release_identity_and_evidence_root() -> None:
+    source = MODULE_PATH.read_text(encoding="utf-8")
+    assert 'parser.add_argument("--release-identity"' in source
+    assert 'parser.add_argument("--evidence-root"' in source
+    assert 'parser.add_argument("--source-commit"' in source
