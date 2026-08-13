@@ -32,14 +32,14 @@ def test_runtime_has_embedded_python_and_isolated_pth() -> None:
 
 def test_runtime_manifest_matches_files() -> None:
     manifest = json.loads((RUNTIME / "manifest.json").read_text(encoding="utf-8-sig"))
+    release_identity = json.loads(
+        (ROOT / "dist" / "release-identity.json").read_text(encoding="utf-8-sig")
+    )
     actual = {p.relative_to(RUNTIME).as_posix() for p in RUNTIME.rglob("*") if p.is_file()}
     listed = {item["path"] for item in manifest["files"]}
     assert listed <= actual
     assert actual - listed == {"manifest.json"}
-    assert (
-        manifest["wheel_sha256"]
-        == "481a0743527f5afee5b6701d0a1c0daaf725bc5d2a6fc8a16c6f739590ce3bea"
-    )
+    assert manifest["wheel_sha256"] == release_identity["wheel_sha256"]
 
 
 def test_runtime_contains_installed_wheel_resources() -> None:

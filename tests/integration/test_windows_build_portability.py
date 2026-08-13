@@ -78,12 +78,17 @@ def invoke(script: Path, cwd: Path) -> subprocess.CompletedProcess[str]:
 def project_copy(tmp_path: Path) -> Path:
     target = tmp_path / "ResearchTrace portable copy with spaces"
     (target / "packaging" / "windows").mkdir(parents=True)
+    (target / "scripts").mkdir(parents=True)
     (target / "src" / "researchtrace").mkdir(parents=True)
     (target / "dist").mkdir(parents=True)
     shutil.copy2(SCRIPT, target / "packaging" / "windows" / SCRIPT.name)
     shutil.copy2(
         ROOT / "packaging" / "windows" / "release_identity.py",
         target / "packaging" / "windows" / "release_identity.py",
+    )
+    shutil.copy2(
+        ROOT / "scripts" / "canonical_git_source.py",
+        target / "scripts" / "canonical_git_source.py",
     )
     shutil.copy2(ROOT / "pyproject.toml", target / "pyproject.toml")
     shutil.copy2(ROOT / "uv.lock", target / "uv.lock")
@@ -113,6 +118,13 @@ def test_build_script_checks_dynamic_release_identity() -> None:
     assert "--source-commit $SourceCommit" in SCRIPT_TEXT
     assert "$ReleaseIdentity.wheel_filename" in SCRIPT_TEXT
     assert "Join-Path $ProjectRoot 'dist\\researchtrace-0.1.0-py3-none-any.whl'" not in SCRIPT_TEXT
+
+
+def test_formal_distribution_requires_canonical_git_source_policy() -> None:
+    assert "scripts\\canonical_git_source.py" in SCRIPT_TEXT
+    assert "--output-root $CanonicalSourceRoot" in SCRIPT_TEXT
+    assert "--manifest $CanonicalSourceManifest" in SCRIPT_TEXT
+    assert "--require-formal-state" in SCRIPT_TEXT
 
 
 def test_build_outputs_do_not_mutate_tracked_installer_manifest_or_freeze() -> None:

@@ -25,7 +25,8 @@ $RequiredProjectPaths = @(
     'pyproject.toml',
     'uv.lock',
     'src\researchtrace',
-    'packaging\windows\release_identity.py'
+    'packaging\windows\release_identity.py',
+    'scripts\canonical_git_source.py'
 )
 foreach ($RelativePath in $RequiredProjectPaths) {
     if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot $RelativePath))) {
@@ -58,6 +59,8 @@ if ($ExternalWorkRoot.Equals($ProjectRoot, [StringComparison]::OrdinalIgnoreCase
 $DownloadRoot = Join-Path $ExternalWorkRoot 'downloads'
 $Wheelhouse = Join-Path $ExternalWorkRoot 'wheelhouse'
 $WheelhouseLockManifest = Join-Path $ExternalWorkRoot 'locked-wheelhouse-manifest.json'
+$CanonicalSourceRoot = Join-Path $ExternalWorkRoot 'canonical-source'
+$CanonicalSourceManifest = Join-Path $EvidenceRoot 'canonical-source-manifest.json'
 $PythonZip = Join-Path $DownloadRoot 'python-3.13.2-embed-amd64.zip'
 $RuntimeRoot = Join-Path $ProjectRoot 'dist\windows\runtime'
 $ProtectedFreeze = [IO.Path]::GetFullPath((Join-Path $ProjectRoot '.test-results\freeze'))
@@ -79,6 +82,8 @@ $RecordIntegrityPath = Join-Path $EvidenceRoot 'windows-runtime-record-integrity
 $RecordDetailsPath = Join-Path $EvidenceRoot 'windows-runtime-record-details.json'
 $SanitizerScopePath = Join-Path $EvidenceRoot 'windows-runtime-sanitizer-scope.json'
 New-Item -ItemType Directory -Force -Path $DownloadRoot, $Wheelhouse, $RuntimeRoot, $EvidenceRoot | Out-Null
+& $PythonExecutable (Join-Path $ProjectRoot 'scripts\canonical_git_source.py') --repo $ProjectRoot --source-commit $SourceCommit --output-root $CanonicalSourceRoot --manifest $CanonicalSourceManifest --require-formal-state
+if ($LASTEXITCODE -ne 0) { throw "canonical Git source export failed with exit code $LASTEXITCODE" }
 
 if (-not $SkipDownloads) {
     if (Test-Path -LiteralPath $Wheelhouse) {

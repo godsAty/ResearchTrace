@@ -1,12 +1,38 @@
 # Release pipeline contract
 
+## Canonical release source
+
+Formal release source is addressed by a full 40-character commit SHA and materialized directly
+from that commit's Git tree and blob objects. `scripts/canonical_git_source.py` enumerates the tree
+with NUL-delimited `git ls-tree -r -z --full-tree` output and reads every supported blob with
+`git cat-file blob`. These plumbing commands return object database bytes; no checkout, EOL,
+clean/smudge, or Git LFS transformation is applied.
+
+Only regular tracked files (`100644` and `100755`) are currently supported. Symbolic links,
+gitlinks, unknown modes, LFS pointers, unsafe paths, missing objects, non-empty output roots, and
+post-materialization file-set/hash differences fail closed. The generated
+`canonical-source-manifest.json` records commit, path, mode, blob OID, size, and SHA-256 and is
+kept outside the build source tree.
+
+The formal policy additionally requires the requested commit to equal `HEAD` and the tracked
+working tree to be clean. Working-tree bytes may be recorded for diagnostics, but they are never
+release authority. Build with:
+
+```powershell
+python scripts/build.py --source-commit <full-40-character-commit>
+```
+
+Formal verification builds only the Wheel (`python -m build --wheel`). It rejects source
+distributions or other archive side effects in its private output directory.
+
 ResearchTrace Windows release tooling uses one explicit `release-identity.json` as the
 authoritative link between a source commit and the formal Wheel. No release script contains a
 trusted Wheel hash.
 
 ## Produce the identity
 
-After the formal Wheel is built from a validated source commit, produce its identity with:
+After the formal Wheel is built from the validated canonical Git-blob source, produce its identity
+with:
 
 ```powershell
 python packaging/windows/release_identity.py `

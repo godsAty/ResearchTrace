@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -25,10 +24,21 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+SCRIPT_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPT_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_ROOT))
+
+from scripts.canonical_git_source import (  # noqa: E402
+    CanonicalSourceError,
+    export_canonical_source,
+    require_formal_release_state,
+    verify_wheel_python_sources,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-ROOT = Path(__file__).parent.parent.resolve()
+ROOT = SCRIPT_ROOT
 PLACEHOLDER_MARKERS = (
     "frontend not built",
     "placeholder",
@@ -155,16 +165,22 @@ def run_command(
     )
 
 
-def require_single_artifacts(output_dir: Path) -> tuple[Path, Path]:
-    """Select only artifacts from this invocation's private output directory."""
+def require_single_wheel(output_dir: Path) -> Path:
+    """Select the sole Wheel and reject archive side effects."""
     wheels = list(output_dir.glob("*.whl"))
-    sdists = [*output_dir.glob("*.tar.gz"), *output_dir.glob("*.zip")]
-    if len(wheels) != 1 or len(sdists) != 1:
+    forbidden_archives = [
+        *output_dir.glob("*.tar"),
+        *output_dir.glob("*.tar.gz"),
+        *output_dir.glob("*.tgz"),
+        *output_dir.glob("*.zip"),
+        *output_dir.glob("*.7z"),
+    ]
+    if len(wheels) != 1 or forbidden_archives:
         raise VerificationFailureError(
-            f"Expected exactly one wheel and one sdist in {output_dir}; "
-            f"found {len(wheels)} wheel(s) and {len(sdists)} sdist(s)."
+            f"Expected exactly one Wheel and no archives in {output_dir}; "
+            f"found {len(wheels)} Wheel(s) and {len(forbidden_archives)} archive(s)."
         )
-    return wheels[0], sdists[0]
+    return wheels[0]
 
 
 def inspect_wheel(wheel: Path) -> dict[str, object]:
@@ -236,19 +252,15 @@ def _record_failure(
     report.checks.append(CheckResult(category=category, name=name, passed=False, detail=detail))
 
 
-def _copy_staging_tree(source: Path, staging: Path) -> None:
-    ignored = shutil.ignore_patterns(
-        ".git",
-        ".venv",
-        ".venv-*",
-        "node_modules",
-        "dist",
-        "build",
-        "__pycache__",
-        "*.pyc",
-        "CODEX_FIX_REPORT.md",
+def _export_staging_tree(source: Path, source_commit: str, staging: Path, work_root: Path) -> None:
+    """Create build input from authoritative Git object bytes, never checkout bytes."""
+    require_formal_release_state(source, source_commit)
+    export_canonical_source(
+        source,
+        source_commit,
+        staging,
+        manifest_path=work_root / "canonical-source-manifest.json",
     )
-    shutil.copytree(source, staging, ignore=ignored)
 
 
 def _build_frontend(
@@ -581,7 +593,10 @@ def _verify_installed_wheel(
                 break
             except (urllib.error.URLError, TimeoutError):
                 time.sleep(0.1)
-        js_member = str(wheel_details["hashed_javascript"][0])
+        javascript = wheel_details["hashed_javascript"]
+        if not isinstance(javascript, list) or not javascript:
+            raise VerificationFailureError("Wheel contains no hashed JavaScript asset.")
+        js_member = str(javascript[0])
         asset_path = js_member.split("researchtrace/static/", 1)[1]
         deep_status, deep_type, deep_body = _http_get(
             f"http://127.0.0.1:{port}/runs/installed/deep-link"
@@ -627,6 +642,7 @@ def verify(
     npm_cache: Path | None,
     wheelhouse: Path | None,
     skipped_gates: list[str],
+    source_commit: str | None = None,
 ) -> VerificationReport:
     report = VerificationReport(str(root), str(output_path))
     if skipped_gates:
@@ -705,6 +721,15 @@ def verify(
         if not report.passed and report.checks:
             return report
 
+    if source_commit is None:
+        _record_failure(
+            report,
+            "security_checks",
+            "canonical source commit",
+            "Source-building verification requires --source-commit.",
+        )
+        return report
+
     clean_environment = dependency_env(dependency_mode, wheelhouse=wheelhouse)
     _run_source_checks(report, python, root, clean_environment)
 
@@ -713,7 +738,19 @@ def verify(
         staging = work_root / "staging"
         output_dir = work_root / "build-output"
         output_dir.mkdir()
-        _copy_staging_tree(root, staging)
+        try:
+            _export_staging_tree(root, source_commit, staging, work_root)
+        except (CanonicalSourceError, OSError) as exc:
+            _record_failure(report, "security_checks", "canonical Git source export", str(exc))
+            return report
+        report.checks.append(
+            CheckResult(
+                category="security_checks",
+                name="canonical Git source export",
+                passed=True,
+                detail=f"commit={source_commit.lower()}",
+            )
+        )
         if not _build_frontend(
             staging,
             report,
@@ -724,7 +761,15 @@ def verify(
             return report
 
         build_process = run_command(
-            [str(python), "-m", "build", "--outdir", str(output_dir), str(staging)],
+            [
+                str(python),
+                "-m",
+                "build",
+                "--wheel",
+                "--outdir",
+                str(output_dir),
+                str(staging),
+            ],
             cwd=work_root,
             env=clean_environment,
             timeout=600,
@@ -732,17 +777,27 @@ def verify(
         if not _record_process(report, "build_checks", "one isolated build", build_process):
             return report
         try:
-            wheel, sdist = require_single_artifacts(output_dir)
+            wheel = require_single_wheel(output_dir)
             wheel_details = inspect_wheel(wheel)
+            source_artifact = verify_wheel_python_sources(root, source_commit, wheel)
         except (OSError, VerificationFailureError, zipfile.BadZipFile) as exc:
             _record_failure(report, "build_checks", "artifact inspection", str(exc))
             return report
-        for kind, artifact in (("wheel", wheel), ("sdist", sdist)):
-            report.artifacts[kind] = {
-                "filename": artifact.name,
-                "sha256": sha256_file(artifact),
-                "size": artifact.stat().st_size,
-            }
+        report.checks.append(
+            CheckResult(
+                category="security_checks",
+                name="Git blob to Wheel source correspondence",
+                passed=bool(source_artifact["passed"]),
+                detail=json.dumps(source_artifact, sort_keys=True),
+            )
+        )
+        if not source_artifact["passed"]:
+            return report
+        report.artifacts["wheel"] = {
+            "filename": wheel.name,
+            "sha256": sha256_file(wheel),
+            "size": wheel.stat().st_size,
+        }
         report.checks.append(
             CheckResult(
                 category="build_checks",
@@ -797,6 +852,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Offline directory containing wheels for runtime dependencies.",
     )
     parser.add_argument(
+        "--source-commit",
+        help="Full 40-character commit used for commit-addressed canonical source export.",
+    )
+    parser.add_argument(
         "--skip-gate",
         action="append",
         default=[],
@@ -813,6 +872,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             npm_cache=arguments.npm_cache.resolve() if arguments.npm_cache else None,
             wheelhouse=arguments.wheelhouse.resolve() if arguments.wheelhouse else None,
             skipped_gates=arguments.skip_gate,
+            source_commit=arguments.source_commit,
         )
     except (OSError, subprocess.SubprocessError, VerificationFailureError) as exc:
         report = VerificationReport(str(ROOT), str(arguments.output))

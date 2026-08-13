@@ -11,13 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from scripts.canonical_git_source import verify_wheel_python_sources
 from scripts.verify_release import (
     VerificationFailureError,
     dependency_env,
     inspect_frontend_output,
     inspect_wheel,
     main,
-    require_single_artifacts,
+    require_single_wheel,
     sanitized_env,
 )
 
@@ -68,24 +69,30 @@ def _write_installable_minimal_wheel(path: Path) -> None:
         archive.writestr(f"{distribution}/RECORD", record)
 
 
-def test_private_output_selection_ignores_stale_dist(
+def test_private_output_selects_one_wheel_without_archive_side_effects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     output = tmp_path / "private-output"
     output.mkdir()
     wheel = output / "researchtrace-0.1.0-py3-none-any.whl"
-    sdist = output / "researchtrace-0.1.0.tar.gz"
     original_glob = Path.glob
 
     def fake_glob(path: Path, pattern: str):
         if path == output and pattern == "*.whl":
             return iter([wheel])
-        if path == output and pattern == "*.tar.gz":
-            return iter([sdist])
         return original_glob(path, pattern)
 
     monkeypatch.setattr(Path, "glob", fake_glob)
-    assert require_single_artifacts(output) == (wheel, sdist)
+    assert require_single_wheel(output) == wheel
+
+
+def test_private_output_rejects_archive_side_effect(tmp_path: Path) -> None:
+    output = tmp_path / "private-output"
+    output.mkdir()
+    (output / "researchtrace-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+    (output / "researchtrace-0.1.0.tar.gz").write_bytes(b"archive")
+    with pytest.raises(VerificationFailureError, match="archive"):
+        require_single_wheel(output)
 
 
 def test_wheel_contents_require_real_frontend(tmp_path: Path) -> None:
@@ -230,3 +237,34 @@ def test_fresh_venv_imports_installed_wheel_not_checkout(tmp_path: Path) -> None
     assert parsed["marker"] == "installed-wheel"
     assert Path(parsed["file"]).is_relative_to(venv_root)
     assert not Path(parsed["file"]).is_relative_to(Path.cwd() / "src")
+
+
+def test_source_artifact_contract_uses_raw_git_blob_bytes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    package = repo / "src" / "researchtrace"
+    package.mkdir(parents=True)
+    (package / "sample.py").write_bytes(b"blob LF\n")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "source"], check=True)
+    commit = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    wheel = tmp_path / "fixture.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("researchtrace/sample.py", b"blob LF\n")
+    passed = verify_wheel_python_sources(repo, commit, wheel)
+    assert passed["passed"] is True
+    assert passed["normalized_text_fallback_present"] is False
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("researchtrace/sample.py", b"blob CRLF\r\n")
+    failed = verify_wheel_python_sources(repo, commit, wheel)
+    assert failed["passed"] is False
+    assert failed["sha256_mismatches"] == ["researchtrace/sample.py"]

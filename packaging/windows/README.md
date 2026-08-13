@@ -12,6 +12,9 @@ firewall rule, or delete user data during uninstall. User data remains under
 
 Run `build_windows_distribution.ps1` from the project root. Downloads and the
 wheelhouse must be supplied in an external task-scoped temporary directory.
+The entry point first exports the explicit `SourceCommit` directly from Git blob objects into the
+external work root and writes its verified canonical source manifest to the evidence root. It
+does not use working-tree or checkout-converted bytes as release source authority.
 The script derives the project root from its own location, validates
 `pyproject.toml`, `uv.lock`, `src/researchtrace`, and the audited Wheel hash, and
 uses `download_locked_wheelhouse.py` to select exact Python 3.13 Windows amd64
