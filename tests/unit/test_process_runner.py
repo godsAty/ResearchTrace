@@ -30,6 +30,62 @@ def _kill_if_alive(pid: int) -> None:
         pass
 
 
+def _assert_process_identity_stopped(
+    pid: int,
+    create_time: float,
+    result: RunResult,
+) -> None:
+    """Require the original PID identity to have stopped, with useful failure detail."""
+    after_return: dict[str, object] = {"constructor": "success"}
+    try:
+        process = psutil.Process(pid)
+        observed_create_time = process.create_time()
+        same_identity = abs(observed_create_time - create_time) < 0.01
+        after_return.update(
+            {
+                "create_time": observed_create_time,
+                "same_identity": same_identity,
+            }
+        )
+        if not same_identity:
+            return
+        after_return["status"] = process.status()
+        after_return["is_running"] = process.is_running()
+        try:
+            after_return["wait_result"] = process.wait(timeout=0)
+        except psutil.TimeoutExpired:
+            after_return["wait_result"] = "timeout"
+        assert after_return["wait_result"] != "timeout"
+    except psutil.NoSuchProcess:
+        after_return["constructor"] = "no_such_process"
+        return
+    except psutil.AccessDenied:
+        after_return["constructor"] = "access_denied"
+        pytest.fail(_process_cleanup_failure(pid, create_time, result, after_return))
+    except AssertionError:
+        pytest.fail(_process_cleanup_failure(pid, create_time, result, after_return))
+
+
+def _process_cleanup_failure(
+    pid: int,
+    create_time: float,
+    result: RunResult,
+    after_return: dict[str, object],
+) -> str:
+    cleanup = result.diagnostics.get("windows_job_cleanup")
+    diagnostics = {
+        "grandchild_pid": pid,
+        "grandchild_create_time_at_start": create_time,
+        "windows_job_created": result.diagnostics.get("windows_job_created"),
+        "windows_job_used": result.diagnostics.get("windows_job_used"),
+        "windows_job_cleanup": cleanup,
+        "after_return": after_return,
+    }
+    return "ProcessRunner returned before the original descendant identity stopped: " + json.dumps(
+        diagnostics, sort_keys=True
+    )
+
+
 def test_grandchild_inheriting_pipes_is_cleaned_without_join_delay(tmp_path: Path) -> None:
     child_code = (
         "import subprocess,sys;"
@@ -54,20 +110,22 @@ def test_grandchild_inheriting_pipes_is_cleaned_without_join_delay(tmp_path: Pat
 
 def test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path: Path) -> None:
     child_code = (
-        "import subprocess,sys;"
+        "import json,psutil,subprocess,sys;"
         "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
         "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-        "print(p.pid,flush=True)"
+        "print(json.dumps({'pid':p.pid,'create_time':psutil.Process(p.pid).create_time()}),"
+        "flush=True)"
     )
     result = run_command(
         [sys.executable, "-c", child_code],
         tmp_path,
         monitor_resources=False,
     )
-    grandchild_pid = int(result.stdout_lines[0].strip())
+    grandchild = json.loads(result.stdout_lines[0])
+    grandchild_pid = int(grandchild["pid"])
+    grandchild_create_time = float(grandchild["create_time"])
     try:
-        with pytest.raises(psutil.NoSuchProcess):
-            psutil.Process(grandchild_pid)
+        _assert_process_identity_stopped(grandchild_pid, grandchild_create_time, result)
         if os.name == "nt":
             assert result.diagnostics["windows_job_used"] is True
             job_cleanup = result.diagnostics["windows_job_cleanup"]
@@ -76,6 +134,12 @@ def test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path: Path) ->
             assert job_cleanup["active_at_wait_end"] == 0
     finally:
         _kill_if_alive(grandchild_pid)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object stress test")
+def test_devnull_grandchild_cleanup_is_stable_under_repetition(tmp_path: Path) -> None:
+    for _ in range(25):
+        test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path)
 
 
 def _run_tracked_devnull_grandchild(tmp_path: Path) -> tuple[int, RunResult]:
