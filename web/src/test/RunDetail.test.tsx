@@ -78,12 +78,16 @@ const mockLogs = {
   warnings: [],
 }
 
-function renderWithRoute(ui: React.ReactNode, route = '/runs/test-run-12345678') {
+function renderWithRoute(
+  ui: React.ReactNode,
+  route = '/runs/test-run-12345678',
+  locale: 'zh-CN' | 'en-US' = 'en-US',
+) {
   return render(
     <Routes>
       <Route path="/runs/:runId" element={ui} />
     </Routes>,
-    { initialEntries: [route] }
+    { initialEntries: [route], locale }
   )
 }
 
@@ -114,6 +118,15 @@ describe('RunDetail', () => {
       expect(screen.getByText('test-run')).toBeInTheDocument()
     })
     expect(screen.getByText(/python train.py/)).toBeInTheDocument()
+  })
+
+  it('localizes the summary tab in Chinese without exposing the translation key', async () => {
+    renderWithRoute(<RunDetail />, '/runs/test-run-12345678', 'zh-CN')
+    await waitFor(() => {
+      expect(screen.getByText('test-run')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: '摘要' })).toBeInTheDocument()
+    expect(screen.queryByText('run.summary')).not.toBeInTheDocument()
   })
 
   it('switches between tabs', async () => {

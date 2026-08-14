@@ -49,6 +49,17 @@ describe('Reports', () => {
     expect(select.value).toBe('markdown')
   })
 
+  it('associates unique localized labels with both date inputs', () => {
+    render(<Reports />, { locale: 'zh-CN' })
+    const from = screen.getByLabelText('起始日期')
+    const to = screen.getByLabelText('结束日期')
+    expect(from).toHaveAttribute('type', 'date')
+    expect(to).toHaveAttribute('type', 'date')
+    expect(from.id).toBeTruthy()
+    expect(to.id).toBeTruthy()
+    expect(from.id).not.toBe(to.id)
+  })
+
   it('generates report with markdown format', async () => {
     render(<Reports />)
     await userEvent.click(screen.getByRole('button', { name: /generate/i }))

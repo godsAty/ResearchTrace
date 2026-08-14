@@ -148,12 +148,12 @@ export function Reports() {
       {/* Controls */}
       <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div>
-          <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>{t('reports.from')}</label>
-          <input className="filter-input" type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
+          <label htmlFor="reports-from-date" style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>{t('reports.from')}</label>
+          <input id="reports-from-date" className="filter-input" type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} />
         </div>
         <div>
-          <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>{t('reports.to')}</label>
-          <input className="filter-input" type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
+          <label htmlFor="reports-to-date" style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>{t('reports.to')}</label>
+          <input id="reports-to-date" className="filter-input" type="date" value={toDate} onChange={e => setToDate(e.target.value)} />
         </div>
         <div>
           <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>{t('reports.format')}</label>
