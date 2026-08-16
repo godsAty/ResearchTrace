@@ -88,9 +88,10 @@ def _process_cleanup_failure(
 
 def test_grandchild_inheriting_pipes_is_cleaned_without_join_delay(tmp_path: Path) -> None:
     child_code = (
-        "import subprocess,sys;"
+        "import json,psutil,subprocess,sys;"
         "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
-        "print(p.pid,flush=True)"
+        "print(json.dumps({'pid':p.pid,'create_time':psutil.Process(p.pid).create_time()}),"
+        "flush=True)"
     )
     started = time.monotonic()
     result = run_command(
@@ -99,11 +100,12 @@ def test_grandchild_inheriting_pipes_is_cleaned_without_join_delay(tmp_path: Pat
         monitor_resources=False,
     )
     elapsed = time.monotonic() - started
-    grandchild_pid = int(result.stdout_lines[0].strip())
+    grandchild = json.loads(result.stdout_lines[0])
+    grandchild_pid = int(grandchild["pid"])
+    grandchild_create_time = float(grandchild["create_time"])
     try:
         assert elapsed < 3
-        with pytest.raises(psutil.NoSuchProcess):
-            psutil.Process(grandchild_pid)
+        _assert_process_identity_stopped(grandchild_pid, grandchild_create_time, result)
     finally:
         _kill_if_alive(grandchild_pid)
 
@@ -142,19 +144,21 @@ def test_devnull_grandchild_cleanup_is_stable_under_repetition(tmp_path: Path) -
         test_grandchild_with_devnull_is_cleaned_after_parent_exit(tmp_path)
 
 
-def _run_tracked_devnull_grandchild(tmp_path: Path) -> tuple[int, RunResult]:
+def _run_tracked_devnull_grandchild(tmp_path: Path) -> tuple[int, float, RunResult]:
     child_code = (
-        "import subprocess,sys,time;"
+        "import json,psutil,subprocess,sys,time;"
         "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
         "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-        "print(p.pid,flush=True);time.sleep(0.3)"
+        "print(json.dumps({'pid':p.pid,'create_time':psutil.Process(p.pid).create_time()}),"
+        "flush=True);time.sleep(0.3)"
     )
     result = run_command(
         [sys.executable, "-c", child_code],
         tmp_path,
         monitor_resources=False,
     )
-    return int(result.stdout_lines[0].strip()), result
+    grandchild = json.loads(result.stdout_lines[0])
+    return int(grandchild["pid"]), float(grandchild["create_time"]), result
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object fallback test")
@@ -164,10 +168,9 @@ def test_windows_job_creation_failure_preserves_psutil_fallback(
 ) -> None:
     monkeypatch.setattr(process_runner, "_create_windows_kill_job", lambda: None)
 
-    grandchild_pid, result = _run_tracked_devnull_grandchild(tmp_path)
+    grandchild_pid, grandchild_create_time, result = _run_tracked_devnull_grandchild(tmp_path)
     try:
-        with pytest.raises(psutil.NoSuchProcess):
-            psutil.Process(grandchild_pid)
+        _assert_process_identity_stopped(grandchild_pid, grandchild_create_time, result)
         assert result.diagnostics["windows_job_created"] is False
         assert result.diagnostics["windows_job_used"] is False
         assert result.diagnostics["psutil_tree_cleanup_used"] is True
@@ -183,10 +186,9 @@ def test_windows_job_assignment_failure_preserves_psutil_fallback(
 ) -> None:
     monkeypatch.setattr(process_runner, "_assign_windows_job", lambda _job, _child: False)
 
-    grandchild_pid, result = _run_tracked_devnull_grandchild(tmp_path)
+    grandchild_pid, grandchild_create_time, result = _run_tracked_devnull_grandchild(tmp_path)
     try:
-        with pytest.raises(psutil.NoSuchProcess):
-            psutil.Process(grandchild_pid)
+        _assert_process_identity_stopped(grandchild_pid, grandchild_create_time, result)
         assert result.diagnostics["windows_job_created"] is True
         assert result.diagnostics["windows_job_assigned"] is False
         assert result.diagnostics["windows_job_used"] is False
