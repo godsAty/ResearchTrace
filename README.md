@@ -12,6 +12,34 @@
 
 ---
 
+## ResearchTrace v0.1.0
+
+Feature development for v0.1.0 is frozen. The audited product source baseline
+is commit `6137f156697a09a6e7d6aedd87493deda05d68f7`; documentation-only commits made
+for the release do not change that product identity.
+
+The formal validation baseline for v0.1.0 is **Windows 10 22H2 x64**. The
+Installer, Wheel, and bundled Runtime identity chain was verified; dynamic
+installation validation and the independent release artifact and evidence
+audits passed. Windows 11 has not been independently validated, so v0.1.0 does
+not claim formally validated Windows 11 support. Installed-runtime validation
+on Linux and macOS has not been completed.
+
+Download release assets only from the
+[official GitHub Releases page](https://github.com/godsAty/ResearchTrace/releases).
+The Windows Installer is not Authenticode-signed, and its SmartScreen
+reputation is unverified. Windows may therefore show an unknown-publisher or
+SmartScreen warning. Verify downloads against the release's `SHA256SUMS.txt`:
+
+```text
+0aec98cae548eca9199f6b5144155e2bfddefa4ab77062f47b06c3e235d369ea  ResearchTrace-Setup-0.1.0.exe
+926b8e800e3ad17c50b9f4a5463dcc04a1649a84050956ead883237e56243181  researchtrace-0.1.0-py3-none-any.whl
+```
+
+PyPI publication is not part of the v0.1.0 GitHub release.
+
+---
+
 ## 🔎 The Problem
 
 Computational research experiments are difficult to reproduce. Researchers modify code, change hyperparameters, switch datasets, and run experiments across days or weeks — but the exact conditions of each run are often lost. Manual note-taking is error-prone, and heavyweight platforms require code changes or infrastructure investment.
@@ -36,33 +64,12 @@ ResearchTrace records: command, timing, exit status, Git state, environment, log
 
 ## ✅ Verified Setup
 
-The currently verified modes are a **Windows source checkout** and a **local
-wheel installed into a fresh Windows Python 3.13 virtual environment**. The
-wheel was verified both with normal dependency resolution from official PyPI
-and with a prepared offline wheelhouse. Linux and macOS installed-wheel runtime
-verification is pending. ResearchTrace has not been published to PyPI, so a
-future `pip install researchtrace` workflow is not yet advertised as available.
-
-Pre-Wheel security consistency was rechecked on 2026-07-29. The frontend uses
-React Router 7.18.1, which remains within a known advisory's affected version
-range, and Python metadata declares `>=3.10,<3.14`. The advisory affects unstable
-RSC APIs; ResearchTrace uses only the declarative SPA APIs and does not use the
-affected unstable RSC surface, which is absent from source and the formal bundle.
-This is a conditional risk acceptance for Pre-Wheel technical validation only,
-not a claim that a formal release is risk-free. `release_ready=false`; this
-checkpoint does not perform the breaking React Router 8 or React 19 migration.
-Development toolchain advisories remain scheduled for a dedicated
-breaking-upgrade task. The CI workflow is present and statically valid but has
-not been observed running.
-
-The Wheel audit now uses deterministic Windows, Linux, and macOS local-user-path
-shapes instead of matching the current username as a plain word. Its regression
-suite and the unchanged Wheel audit pass. The authorized Wheel-only verifier
-subsequently passed 18/18 in a source-external environment, which was deleted.
-This independent-audit closure remains partial only because ordinary deletion
-of three test-cache roots is blocked by their Windows ACLs; ACLs were not
-changed. The installed-wheel verification remains valid, but
-`release_ready=false`.
+The formally validated platform is **Windows 10 22H2 x64**. Verified workflows
+include a Windows source checkout, a local Wheel installed into a fresh Windows
+Python 3.13 virtual environment, and the self-contained Windows Installer. The
+Wheel was verified with normal dependency resolution and with a prepared
+offline wheelhouse. Linux and macOS installed-runtime validation is pending,
+and ResearchTrace has not been published to PyPI.
 
 ```powershell
 # From a Windows source checkout
@@ -99,10 +106,10 @@ This local-wheel procedure is distinct from editable source-checkout
 installation and from any future PyPI installation. See
 [Wheel and installed-wheel verification](docs/WHEEL_AND_INSTALLED_WHEEL_VERIFICATION.md).
 
-### 🪟 Windows installer candidate
+### 🪟 Windows Installer
 
-Windows users may install the locally built candidate
-`dist/windows/ResearchTrace-Setup-0.1.0.exe`. It installs for the current user,
+Windows users can download `ResearchTrace-Setup-0.1.0.exe` from the official
+v0.1.0 GitHub Release. It installs for the current user,
 creates Start Menu shortcuts for starting, stopping, and uninstalling
 ResearchTrace, and optionally creates a desktop shortcut. The installed
 application does not require a preinstalled Python, Node.js, or npm. Installation
@@ -110,29 +117,19 @@ and first launch work offline because the installer contains CPython 3.13.2, the
 audited ResearchTrace Wheel, all runtime dependencies, migrations, and the
 production SPA.
 
-The candidate was verified on the current Windows environment for silent
+The formal Installer was verified on Windows 10 22H2 x64 for silent
 installation, first launch, single-instance reuse, loopback-only binding,
 graceful stopping, uninstall, user-data preservation, and reinstall. The
-installer is not code-signed and may trigger Windows reputation warnings. It is
-an audit candidate, not a formal release. See
+Installer / Wheel / Runtime identity chain, ProcessRunner identity and stress
+tests, browser journey, keyboard closure, and independent release audits all
+passed. See
 [Windows launcher and installer](docs/WINDOWS_LAUNCHER_AND_INSTALLER.md).
 
-The minimum installer gate is Windows 10. Verification was performed on
-Windows 10 22H2 x64; Windows 11 is allowed but has not been independently
-verified, and Windows 8.1 or earlier is rejected. Build dependencies are pinned
-by `uv.lock`, and the build script resolves the project from its own location
-instead of a fixed absolute checkout path. The installer is unsigned, so
-SmartScreen may show a warning. Installation and first launch are offline.
-
-The latest independent second-closure audit rejected the superseded Windows
-candidate's Runtime RECORD and sanitizer provenance chain. The replacement
-workflow preserves every locked third-party Wheel member byte-for-byte,
-validates all 33 RECORD files, and distinguishes hash-proven third-party
-upstream paths from local path leakage. The previous `b8103e...` installer hash
-is historical only. A newly rebuilt EXE and fresh dynamic freeze evidence are
-required before the Windows installer is ready for independent recheck. Actual
-Ubuntu CI execution, Windows 11, signing, SmartScreen reputation, and formal
-release remain unverified.
+Windows 11 has not been independently validated and is not claimed as a
+formally validated v0.1.0 platform. This is a documented validation gap, not
+evidence of incompatibility. The Installer is unsigned and SmartScreen
+reputation is unverified; use only the official GitHub Release and verify its
+SHA-256. Installation and first launch are offline.
 
 The four workflows are intentionally distinct:
 
@@ -149,7 +146,7 @@ The four workflows are intentionally distinct:
 - **Automatic provenance** — Git state, environment, file changes, artifacts
 - **Deterministic metrics** — extract from `RTRACE_METRIC` protocol, JSON, CSV, or logs
 - **Privacy-first** — local-only by default, automatic secret redaction, no telemetry
-- **Cross-platform design** — Windows source checkout and local wheel verified; Linux and macOS runtime verification pending
+- **Cross-platform design** — Windows 10 22H2 x64 formally validated; Windows 11, Linux, and macOS runtime validation pending
 - **Fast web UI** — timeline, run details, comparison, reports
 - **CLI + API + Web** — use from terminal, scripts, or browser
 - **Content-addressed storage** — deduplicated artifact storage
@@ -213,6 +210,10 @@ Collectors | Repositories | Object Store | Adapters
 - No built-in remote synchronization (planned for future release)
 - No Jupyter notebook integration yet (planned)
 - GPU monitoring is best-effort (nvidia-smi based)
+- Windows 11 has not been independently validated for v0.1.0
+- Linux and macOS installed runtimes have not been formally validated for v0.1.0
+- The Windows Installer is unsigned and SmartScreen reputation is unverified
+- The Wheel is attached to the GitHub Release but is not published on PyPI
 
 ---
 

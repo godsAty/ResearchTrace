@@ -12,31 +12,50 @@
 
 ---
 
-## 🪟 Windows 安装程序候选版
+## ResearchTrace v0.1.0
 
-Windows 用户可以使用本地构建的
-`dist/windows/ResearchTrace-Setup-0.1.0.exe`。安装程序按当前用户安装，创建
+v0.1.0 的功能开发已经冻结。经过完整审计的产品源码基线是提交
+`6137f156697a09a6e7d6aedd87493deda05d68f7`；为正式发布产生的纯文档提交不会
+改变该产品身份。
+
+v0.1.0 的正式验证基线为 **Windows 10 22H2 x64**。Installer、Wheel 与内置
+Runtime 的身份链已经验证；动态安装验证以及独立发布制品/证据审计均已通过。
+Windows 11 尚未完成独立验证，因此 v0.1.0 不声明经过正式验证的 Windows 11
+支持。Linux 和 macOS 的 installed-runtime 验证尚未完成。
+
+请仅从
+[官方 GitHub Releases 页面](https://github.com/godsAty/ResearchTrace/releases)
+下载发布资产。Windows Installer 当前未进行 Authenticode 签名，SmartScreen
+信誉也未经验证，因此 Windows 可能显示未知发布者或 SmartScreen 警告。请使用
+Release 附带的 `SHA256SUMS.txt` 核验下载文件：
+
+```text
+0aec98cae548eca9199f6b5144155e2bfddefa4ab77062f47b06c3e235d369ea  ResearchTrace-Setup-0.1.0.exe
+926b8e800e3ad17c50b9f4a5463dcc04a1649a84050956ead883237e56243181  researchtrace-0.1.0-py3-none-any.whl
+```
+
+PyPI 发布不属于本次 v0.1.0 GitHub Release 的范围。
+
+---
+
+## 🪟 Windows 安装程序
+
+Windows 用户可以从官方 v0.1.0 GitHub Release 下载
+`ResearchTrace-Setup-0.1.0.exe`。安装程序按当前用户安装，创建
 ResearchTrace 启动、停止和卸载的开始菜单快捷方式，并可选创建桌面快捷方式。
 安装后不需要预装 Python、Node.js 或 npm。安装过程和首次运行无需联网，因为安装
 程序已经包含 CPython 3.13.2、经过审计的 ResearchTrace Wheel、全部运行依赖、迁移
 和正式 SPA。
 
-该候选版已在当前 Windows 环境完成静默安装、首次启动、单实例复用、仅回环监听、
-优雅停止、卸载、用户数据保留和重装验证。安装程序没有代码签名，Windows 可能显示
-信誉提示；它是等待独立审计的候选版，不是正式发布。详见
+正式 Installer 已在 Windows 10 22H2 x64 完成静默安装、首次启动、单实例复用、
+仅回环监听、优雅停止、卸载、用户数据保留和重装验证。Installer / Wheel / Runtime
+身份链、ProcessRunner 身份和压力测试、浏览器旅程、键盘闭环以及独立发布审计均已
+通过。详见
 [Windows 启动器与安装程序](docs/WINDOWS_LAUNCHER_AND_INSTALLER.md)。
 
-最低安装限制为 Windows 10。已验证平台是 Windows 10 22H2 x64；Windows 11
-在技术上允许安装，但尚未完成独立验证；Windows 8.1 及更早版本会被拒绝。构建依赖
-由 `uv.lock` 精确锁定，构建脚本根据自身位置定位项目，不依赖固定绝对路径。安装程序
-未签名，因此 SmartScreen 可能提示；安装和首次启动均无需联网。
-
-最新的第二次独立收口审计已拒绝上一版 Windows 候选中的 Runtime RECORD 与
-sanitizer 来源链。替代构建流程会逐字节保留全部锁定第三方 Wheel 成员，验证 33 个
-RECORD，并把有哈希来源证明的第三方上游路径与本机路径泄漏分开报告。旧的
-`b8103e...` 安装程序哈希仅是历史基线；只有重新构建出哈希不同的新 EXE 并重新
-生成完整动态 freeze 证据后，安装程序才可交给独立复核。Ubuntu CI 实际运行、
-Windows 11、代码签名、SmartScreen 信誉和正式发布仍未验证。
+Windows 11 尚未完成独立验证，不能声明为 v0.1.0 已正式验证平台。这是明确披露的
+平台验证缺口，不是 Windows 11 不兼容的产品失败证据。Installer 未签名，SmartScreen
+信誉未经验证；请只使用官方 GitHub Release 并核验 SHA-256。安装和首次启动均无需联网。
 
 四种使用方式彼此独立：
 
@@ -44,26 +63,6 @@ Windows 11、代码签名、SmartScreen 信誉和正式发布仍未验证。
 2. 本地 Wheel 安装：把经过审计的 Wheel 安装到用户管理的 Python 环境。
 3. Windows 安装程序：使用自包含的当前用户 EXE，不需要系统 Python 或 Node.js。
 4. 未来 PyPI 安装：当前不可用；ResearchTrace 尚未发布到 PyPI。
-
----
-
-## 🛡️ Pre-Wheel 安全状态
-
-2026-07-29 已重新核验安全与交付一致性。前端使用的 React Router 7.18.1
-仍落在已知公告的受影响版本范围内；Python 元数据声明为 `>=3.10,<3.14`。
-该公告影响不稳定 RSC API；ResearchTrace 仅使用声明式 SPA API，未使用受影响
-的不稳定 RSC API，源码和正式 bundle 中均不存在该调用面。当前只接受其作为
-Pre-Wheel 技术验证阶段的有条件风险，不代表正式发布无风险，并继续保持
-`release_ready=false`。本检查点不进行 React Router 8 或 React 19 破坏性迁移。
-开发工具链漏洞仍需后续破坏性升级任务处理。CI 工作流已存在并通过静态检查，
-但尚未实际运行验证。
-
-Wheel 审计现已改为确定性识别 Windows、Linux 和 macOS 本地用户路径形状，
-不再把当前用户名作为普通单词全局匹配。回归测试和未变化 Wheel 的真实审计均
-已通过。获得授权后，Wheel-only Verifier 已在源码树外通过 18/18，外部环境已
-删除。本轮独立审计收口仍为部分完成，唯一原因是三个测试缓存根的普通删除受
-Windows ACL 阻塞；本轮没有修改 ACL 或所有权。既有 installed-wheel 验证仍然
-有效，但继续保持 `release_ready=false`。
 
 ---
 
@@ -91,11 +90,11 @@ ResearchTrace 记录以下内容：命令、时间、退出状态、Git 状态�
 
 ## ✅ 已验证的使用方式
 
-当前已验证方式包括 **Windows 源码检出运行**，以及把**本地 Wheel 安装到
-Windows 全新 Python 3.13 虚拟环境**。本地 Wheel 已分别通过官方 PyPI 在线
-依赖解析安装和预先准备 wheelhouse 的离线安装验证。Linux 和 macOS 的
-installed-wheel 运行验证尚未完成。ResearchTrace 尚未发布到 PyPI，因此当前
-不把未来的 `pip install researchtrace` 声明为可用安装方式。
+正式验证平台是 **Windows 10 22H2 x64**。已验证方式包括 Windows 源码检出运行、
+把本地 Wheel 安装到 Windows 全新 Python 3.13 虚拟环境，以及自包含 Windows
+Installer。本地 Wheel 已分别通过正常依赖解析安装和预先准备 wheelhouse 的离线
+安装验证。Linux 和 macOS 的 installed-runtime 验证尚未完成，ResearchTrace
+也尚未发布到 PyPI。
 
 ```powershell
 # 在 Windows 源码检出目录中
@@ -139,7 +138,7 @@ py -3.13 -m venv .wheel-venv
 - **自动溯源** — Git 状态、环境变量、文件变更、制品
 - **确定性指标** — 从 `RTRACE_METRIC` 协议、JSON、CSV 或日志中提取
 - **隐私优先** — 默认仅本地存储，自动脱敏，无遥测
-- **跨平台设计** — Windows 源码检出和本地 Wheel 已验证；Linux 和 macOS 运行验证尚未完成
+- **跨平台设计** — Windows 10 22H2 x64 已正式验证；Windows 11、Linux 和 macOS 运行验证尚未完成
 - **快速 Web 界面** — 时间线、运行详情、对比、报告
 - **CLI + API + Web** — 从终端、脚本或浏览器使用
 - **内容寻址存储** — 去重的制品存储
@@ -203,6 +202,10 @@ CLI / API / Web
 - 暂无内置远程同步功能（计划在未来版本中提供）
 - 暂无 Jupyter Notebook 集成（计划中）
 - GPU 监控为尽力而为模式（基于 nvidia-smi）
+- Windows 11 尚未完成 v0.1.0 独立验证
+- Linux 和 macOS installed runtime 尚未完成 v0.1.0 正式验证
+- Windows Installer 未签名，SmartScreen 信誉未经验证
+- Wheel 已附加到 GitHub Release，但未发布到 PyPI
 
 ---
 
