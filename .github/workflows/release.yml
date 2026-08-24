@@ -1,9 +1,9 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  # Formal releases must be deliberate: a tag push must never rebuild and
+  # publish artifacts that have not passed the audited product identity chain.
+  workflow_dispatch:
 
 jobs:
   release:
